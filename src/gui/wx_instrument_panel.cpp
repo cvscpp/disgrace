@@ -1355,7 +1355,9 @@ InstrumentPanel::InstrumentPanel(wxWindow* parent, Engine& engine)
     wxBoxSizer* phrase_idx_sizer = new wxBoxSizer(wxHORIZONTAL);
     phrase_idx_sizer->Add(new wxStaticText(m_voice_editor, wxID_ANY, "Index:"), 0, wxALIGN_CENTER_VERTICAL|wxALL, 5);
     m_voice_phrase_idx = new wxSpinCtrl(m_voice_editor, wxID_ANY);
-    m_voice_phrase_idx->SetRange(0, 255);
+    // 0xFF (255) is reserved as the "no phrase index" sentinel in the tracker,
+    // so phrases are addressable as 00..FE.
+    m_voice_phrase_idx->SetRange(0, VOICE_NO_PHRASE - 1);
     m_voice_phrase_idx->Bind(wxEVT_SPINCTRL, [this](wxSpinEvent& ev) {
         int idx = ev.GetPosition();
         if (m_selected_instrument >= 0) {
@@ -1849,7 +1851,7 @@ void InstrumentPanel::update_editor() {
             m_voice_accent_slider->SetValue((int)(voice->get_pitch_accent() * 100.0f));
             
             m_voice_phrase_list->Clear();
-            for (int i = 0; i < 256; ++i) {
+            for (int i = 0; i < VOICE_NO_PHRASE; ++i) {
                 wxString label;
                 label.Printf("%02X: %s", i, wxString::FromUTF8(voice->get_text((uint8_t)i)));
                 m_voice_phrase_list->Append(label);

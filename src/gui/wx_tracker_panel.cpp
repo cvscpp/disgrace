@@ -135,17 +135,26 @@ TrackerPanel::TrackerPanel(wxWindow* parent, Engine& engine)
     voice_sizer->Add(new wxStaticText(this, wxID_ANY, "Text:"), 0, wxALIGN_CENTER_VERTICAL | wxALL, 5);
     m_voice_text_field = new wxTextCtrl(this, wxID_ANY, "", wxDefaultPosition, wxSize(-1, 24));
     m_voice_text_field->Bind(wxEVT_TEXT, [this](wxCommandEvent& ev) {
-        if (m_voice_text_field && m_last_voice_idx != 255) {
-            // Get current track and instrument
-            size_t current_track = m_engine.m_record_track;
-            if (current_track < m_engine.track_count()) {
-                auto* inst = m_engine.track(current_track).instrument();
-                if (inst && inst->type() == InstrumentType::Voice) {
-                    VoiceInstrument* voice = static_cast<VoiceInstrument*>(inst);
-                    voice->set_text(m_voice_text_field->GetValue().ToStdString(), m_last_voice_idx);
-                }
-            }
+        if (!m_voice_text_field || !m_tracker) return;
+        int t = m_tracker->get_cursor_track();
+        if (t < 0 || (size_t)t >= m_engine.track_count()) return;
+        auto* inst = m_engine.track((size_t)t).instrument();
+        if (!inst || inst->type() != InstrumentType::Voice) return;
+        VoiceInstrument* voice = static_cast<VoiceInstrument*>(inst);
+
+        std::string text = m_voice_text_field->GetValue().ToStdString();
+        // m_last_voice_idx == VOICE_NO_PHRASE means the current note has no
+        // phrase index yet. Typing text assigns it the lowest free phrase so
+        // the text becomes reachable; blank text keeps the note index-less.
+        uint8_t idx = m_last_voice_idx;
+        if (idx == VOICE_NO_PHRASE) {
+            idx = m_tracker->ensure_voice_phrase_index(
+                t, m_tracker->get_cursor_row(), m_tracker->get_cursor_col(), text);
+            if (idx == VOICE_NO_PHRASE) return;
+            m_last_voice_idx = idx;
+            m_tracker->Refresh(false);
         }
+        voice->set_text(text, idx);
     });
     m_voice_text_field->Hide();
     voice_sizer->Add(m_voice_text_field, 1, wxEXPAND | wxALL, 2);
@@ -171,17 +180,23 @@ TrackerPanel::TrackerPanel(wxWindow* parent, Engine& engine)
     m_voice_paste_btn = new wxButton(this, wxID_ANY, "Paste", wxDefaultPosition, wxSize(55, 24));
     m_voice_paste_btn->SetBitmap(wxArtProvider::GetBitmap(wxART_PASTE, wxART_BUTTON, wxSize(14, 14)));
     m_voice_paste_btn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
-        if (m_last_voice_idx != 255 && !m_voice_clipboard.empty()) {
-            size_t current_track = m_engine.m_record_track;
-            if (current_track < m_engine.track_count()) {
-                auto* inst = m_engine.track(current_track).instrument();
-                if (inst && inst->type() == InstrumentType::Voice) {
-                    VoiceInstrument* voice = static_cast<VoiceInstrument*>(inst);
-                    voice->set_text(m_voice_clipboard, m_last_voice_idx);
-                    m_voice_text_field->SetValue(wxString::FromUTF8(m_voice_clipboard));
-                }
-            }
+        if (m_voice_clipboard.empty() || !m_tracker) return;
+        int t = m_tracker->get_cursor_track();
+        if (t < 0 || (size_t)t >= m_engine.track_count()) return;
+        auto* inst = m_engine.track((size_t)t).instrument();
+        if (!inst || inst->type() != InstrumentType::Voice) return;
+        auto* voice = static_cast<VoiceInstrument*>(inst);
+        uint8_t idx = m_last_voice_idx;
+        if (idx == VOICE_NO_PHRASE) {
+            idx = m_tracker->ensure_voice_phrase_index(
+                t, m_tracker->get_cursor_row(), m_tracker->get_cursor_col(),
+                m_voice_clipboard);
+            if (idx == VOICE_NO_PHRASE) return;
+            m_last_voice_idx = idx;
+            m_tracker->Refresh(false);
         }
+        voice->set_text(m_voice_clipboard, idx);
+        m_voice_text_field->SetValue(wxString::FromUTF8(m_voice_clipboard));
     });
     m_voice_paste_btn->Hide();
     voice_sizer->Add(m_voice_paste_btn, 0, wxALL, 2);
@@ -197,10 +212,13 @@ TrackerPanel::TrackerPanel(wxWindow* parent, Engine& engine)
                 auto* inst = m_engine.track(current_track).instrument();
                 if (inst && inst->type() == InstrumentType::Voice) {
                     VoiceInstrument* voice = static_cast<VoiceInstrument*>(inst);
-                    // Find next occurrence in phrases (0-255)
-                    uint8_t start_idx = (m_last_voice_idx == 255) ? 0 : (m_last_voice_idx + 1) % 256;
-                    for (int i = 0; i < 256; ++i) {
-                        uint8_t idx = (uint8_t)((start_idx + i) % 256);
+                    // Find next occurrence in phrases (00..FE; FF is reserved
+                    // for "no index").
+                    uint8_t start_idx = (m_last_voice_idx == VOICE_NO_PHRASE)
+                                            ? 0
+                                            : (uint8_t)((m_last_voice_idx + 1) % VOICE_NO_PHRASE);
+                    for (int i = 0; i < (int)VOICE_NO_PHRASE; ++i) {
+                        uint8_t idx = (uint8_t)((start_idx + i) % VOICE_NO_PHRASE);
                         std::string text = voice->get_text(idx);
                         if (text.find(m_voice_search_term) != std::string::npos) {
                             m_last_voice_idx = idx;
@@ -541,7 +559,11 @@ void TrackerPanel::update_voice_text_field() {
             VoiceInstrument* voice = static_cast<VoiceInstrument*>(inst);
             const auto& ev = m_engine.pattern().event(current_track, cursor_row, cursor_col);
             uint8_t phrase_idx = ev.sample_idx;
-            wxString text = wxString::FromUTF8(voice->get_text(phrase_idx));
+            // VOICE_NO_PHRASE means the note has no phrase index yet: show an
+            // empty editor (typing there will assign a phrase).
+            wxString text = (phrase_idx == VOICE_NO_PHRASE)
+                                ? wxString()
+                                : wxString::FromUTF8(voice->get_text(phrase_idx));
             if (text != m_last_voice_text) {
                 if (m_voice_text_field->GetValue() != text)
                     m_voice_text_field->SetValue(text);

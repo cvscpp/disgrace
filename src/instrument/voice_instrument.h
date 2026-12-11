@@ -33,6 +33,15 @@ namespace disgrace_ns {
 class Engine;
 class VoiceSynthesisWorker;
 
+// Phrase-index sentinel stored in a voice track's sample column.
+// The shared sample_idx byte uses 0 as its ordinary default and the tracker
+// shows it as "..", but a voice note needs to distinguish "no phrase index"
+// (inherit / continue the currently playing phrase) from an explicit phrase
+// number. 255 is reserved for that "no index" state (matching the tracker's
+// "255 = empty" convention for note/volume), so explicit phrase numbers are
+// 00..FE and FF (or a blank column) means "no index".
+constexpr uint8_t VOICE_NO_PHRASE = 255;
+
 enum class TTSMode {
     RealTimeEspeak,  // Fast, ~100-200ms per phrase
     OfflineFestival, // Better quality, ~500ms-2s per phrase

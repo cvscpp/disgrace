@@ -63,9 +63,16 @@ public:
     void ensure_cursor_visible();
     bool handle_action(Action action);
 
+    // For a voice track, resolve a concrete phrase index for the note at
+    // (track,row,col), allocating the lowest unused phrase and writing it into
+    // the cell when the note currently has no index (VOICE_NO_PHRASE). Returns
+    // VOICE_NO_PHRASE when the track is not a voice track or the text is empty.
+    uint8_t ensure_voice_phrase_index(int track, int row, int col, const std::string& text);
+
     struct TrackUI {
         int x, w;
         int btn_plus_x, btn_minus_x;
+        int cols = 0; // subtrack count this layout was built for
     };
 
 private:

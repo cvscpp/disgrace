@@ -237,8 +237,14 @@ void WxMainWindow::OnTimer(wxTimerEvent& event) {
     static int meter_div = 0;
     if (shown(m_mixer_panel) && ((++meter_div % 3) == 0))
         m_mixer_panel->update_meters();
-    if (shown(m_tracker_panel) && m_engine.transport_state() != TransportState::Stopped)
-        m_tracker_panel->update();
+    if (shown(m_tracker_panel)) {
+        if (m_engine.transport_state() != TransportState::Stopped)
+            m_tracker_panel->update();
+        else
+            // Keep the voice "Text:" bar in sync with the cursor even while
+            // stopped, so phrases can be viewed/edited without playing.
+            m_tracker_panel->update_voice_text_field();
+    }
     if (shown(m_tracks_panel))
         m_tracks_panel->update();
     if (shown(m_notation_panel))

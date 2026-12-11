@@ -237,6 +237,27 @@ public:
     // the GUI thread; read lock-free by the audio thread.
     ::std::atomic<size_t> m_record_track{0};
 
+    // Live MIDI input bookkeeping. Each held note is assigned its own subtrack
+    // (note column) so chords spread across columns instead of collapsing onto
+    // column 0, where they would cut each other off (instruments map a column
+    // to a MIDI channel / voice slot). Only the audio thread touches this
+    // state: MIDI events are drained in process_audio().
+    struct LiveInputNote {
+        bool   active      = false;
+        size_t play_track  = 0;
+        size_t play_column = 0;
+        bool   recording   = false;
+        size_t rec_track   = 0;
+        size_t rec_column  = 0;
+    };
+    LiveInputNote m_live_input[128]{};
+    // Pick a subtrack for a held note on `track`. With allow_add the track
+    // gains a column (up to MAX_COLS) when all existing ones are in use.
+    size_t allocate_live_column(size_t track, uint8_t note, bool allow_add);
+    // Same, but for the recording target, so held recorded notes keep their
+    // own columns independently of what is being auditioned.
+    size_t allocate_record_column(size_t track, uint8_t note, bool allow_add);
+
     // Focused instrument for instrument-panel preview
     ::std::atomic<int> m_focused_instrument{-1};
     ::std::atomic<bool> m_instrument_tab_active{false};

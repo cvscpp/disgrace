@@ -110,6 +110,7 @@ void TrackerView::recalculate_size() {
         TrackUI tui;
         tui.x = cur_x;
         int num_cols = (int)m_pattern->column_count(t);
+        tui.cols = num_cols;
         // note(4) + sample(3) + vol(3) per col + 2x(fx(3)+param(3))
         tui.w = (int)(num_cols * 10 * char_w + 12 * char_w + 10);
         tui.btn_plus_x = cur_x + tui.w - 20;
@@ -248,8 +249,6 @@ uint64_t TrackerView::compute_row_stamp(int row) const {
     for (int t = 0; t < track_count; ++t) {
         auto* inst = m_engine.track(t).instrument();
         mix(inst ? (uint64_t)inst->type() : 0);
-        bool is_voice = inst && inst->type() == InstrumentType::Voice;
-        VoiceInstrument* voice = is_voice ? static_cast<VoiceInstrument*>(inst) : nullptr;
         int cols = (int)m_pattern->column_count(t);
         mix((uint64_t)cols);
         for (int c = 0; c < cols; ++c) {
@@ -262,11 +261,6 @@ uint64_t TrackerView::compute_row_stamp(int row) const {
                 mix(ev.param1);
                 mix(ev.effect2);
                 mix(ev.param2);
-            }
-            if (voice) {
-                std::string text = voice->get_text(ev.sample_idx);
-                mix(text.size());
-                for (unsigned char ch : text) mix(ch);
             }
         }
     }
@@ -287,7 +281,6 @@ void TrackerView::draw_track_cells(wxDC& dc, int t, int r, int ry, bool overlay_
     auto& track_obj = m_engine.track(t);
     bool is_sampler = track_obj.instrument() && track_obj.instrument()->type() == InstrumentType::Sampler;
     bool is_voice = track_obj.instrument() && track_obj.instrument()->type() == InstrumentType::Voice;
-    VoiceInstrument* voice = is_voice ? static_cast<VoiceInstrument*>(track_obj.instrument()) : nullptr;
     int num_cols = (int)m_pattern->column_count(t);
     const int row_h = 18;
 
@@ -333,12 +326,14 @@ void TrackerView::draw_track_cells(wxDC& dc, int t, int r, int ry, bool overlay_
 
         wxString sample_text = tracker_dots();
         wxColour sample_col = is_sampler ? col.sample : col.sample_dim;
-        if (is_voice && voice) {
-            wxString display = wxString::FromUTF8(voice->get_text(ev.sample_idx));
-            if (display.empty()) display = "...";
-            while (display.length() > 4)
-                display = display.SubString(0, display.length() - 2);
-            sample_text = display;
+        if (is_voice) {
+            // Voice tracks show the phrase index (00..FE) like a normal
+            // instrument column; FF/blank is "no index" and renders as "..".
+            // Only rows that hold a real note show an index: empty/note-off
+            // cells keep the default sample_idx (0) and must stay "..".
+            // The phrase text itself is shown/edited in the bottom Text bar.
+            if (ev.note != 255 && ev.note != 254 && ev.sample_idx != VOICE_NO_PHRASE)
+                sample_text = tracker_hex2(ev.sample_idx);
         } else if (ev.sample_idx != 0) {
             sample_text = tracker_hex2(ev.sample_idx);
         }
@@ -389,7 +384,18 @@ void TrackerView::draw(wxDC& dc) {
     if (!m_pattern) return;
 
     int track_count = (int)m_engine.track_count();
-    if (track_count != (int)m_track_ui.size())
+    bool cols_changed = false;
+    if (track_count == (int)m_track_ui.size()) {
+        // Live MIDI recording can add subtracks from the audio thread; the
+        // cached widths have to follow or new columns would overlap/clip.
+        for (int t = 0; t < track_count; ++t) {
+            if (m_track_ui[t].cols != (int)m_pattern->column_count(t)) {
+                cols_changed = true;
+                break;
+            }
+        }
+    }
+    if (track_count != (int)m_track_ui.size() || cols_changed)
         recalculate_size();
 
     GridColours col;
@@ -711,7 +717,11 @@ void TrackerView::OnKeyDown(wxKeyEvent& event) {
                     
                     // Simple "shift and add" for 2-digit hex fields
                     uint8_t new_v = (uint8_t)((current_v << 4) | (hex_val & 0x0F));
-                    if (current_v == 255) new_v = (uint8_t)hex_val; // For Volume 255 = default
+                    // 255 is the "empty/default" value for the volume column and
+                    // for a voice phrase index (VOICE_NO_PHRASE); the first
+                    // typed digit replaces it instead of shifting 0xF in.
+                    if ((m_cursor_field == 1 || m_cursor_field == 2) && current_v == 255)
+                        new_v = (uint8_t)hex_val;
 
                     if (current_v != new_v) {
                         std::vector<CmdEditBlock::CellEdit> edits;
@@ -892,6 +902,12 @@ void TrackerView::delete_current_field() {
     uint8_t new_v = 0;
     if (m_cursor_field == 0) new_v = 255;
     else if (m_cursor_field == 2) new_v = 255;
+    else if (m_cursor_field == 1 && m_cursor_track >= 0 &&
+             m_cursor_track < (int)m_engine.track_count()) {
+        // Cleared voice phrase index means "no index", not phrase 00.
+        auto* inst = m_engine.track((size_t)m_cursor_track).instrument();
+        if (inst && inst->type() == InstrumentType::Voice) new_v = VOICE_NO_PHRASE;
+    }
 
     if (old_v != new_v) {
         std::vector<CmdEditBlock::CellEdit> edits;
@@ -939,13 +955,26 @@ void TrackerView::insert_note(uint8_t note) {
     }
 
     if (m_engine.m_record_enabled.load()) {
-        int abs_f = m_cursor_col * 3 + 0;
-        uint8_t old_note = m_pattern->get_field(m_cursor_track, target_row, abs_f);
-        if (old_note != final_note) {
-            std::vector<CmdEditBlock::CellEdit> edits;
-            edits.push_back({(size_t)m_cursor_track, (size_t)target_row, (size_t)abs_f, old_note, final_note});
-            m_engine.undo_stack().execute(std::make_unique<CmdEditBlock>(*m_pattern, edits));
+        std::vector<CmdEditBlock::CellEdit> edits;
+        int abs_note = m_cursor_col * 3 + 0;
+        uint8_t old_note = m_pattern->get_field(m_cursor_track, target_row, abs_note);
+        if (old_note != final_note)
+            edits.push_back({(size_t)m_cursor_track, (size_t)target_row, (size_t)abs_note, old_note, final_note});
+
+        // A note typed into a fresh voice-track cell defaults to "no phrase
+        // index" (VOICE_NO_PHRASE) rather than 0, so it inherits the phrase
+        // that is currently playing instead of implicitly selecting phrase 00.
+        auto* inst = m_engine.track(m_cursor_track).instrument();
+        if (inst && inst->type() == InstrumentType::Voice &&
+            final_note != NOTE_OFF_VALUE && old_note == 255) {
+            int abs_samp = m_cursor_col * 3 + 1;
+            uint8_t old_samp = m_pattern->get_field(m_cursor_track, target_row, abs_samp);
+            if (old_samp == 0)
+                edits.push_back({(size_t)m_cursor_track, (size_t)target_row, (size_t)abs_samp, old_samp, VOICE_NO_PHRASE});
         }
+
+        if (!edits.empty())
+            m_engine.undo_stack().execute(std::make_unique<CmdEditBlock>(*m_pattern, edits));
 
         if (!m_engine.is_playing()) {
             m_cursor_row = std::min((int)m_pattern->row_count() - 1, m_cursor_row + (int)m_engine.step_size());
@@ -1200,6 +1229,27 @@ void TrackerView::OnKeyUp(wxKeyEvent& event) {
     event.Skip();
 }
 
+uint8_t TrackerView::ensure_voice_phrase_index(int track, int row, int col,
+                                               const std::string& text) {
+    if (!m_pattern || track < 0 || track >= (int)m_engine.track_count())
+        return VOICE_NO_PHRASE;
+    auto* inst = m_engine.track((size_t)track).instrument();
+    if (!inst || inst->type() != InstrumentType::Voice) return VOICE_NO_PHRASE;
+    auto* voice = static_cast<VoiceInstrument*>(inst);
+
+    uint8_t idx = m_pattern->event((size_t)track, (size_t)row, (size_t)col).sample_idx;
+    if (idx != VOICE_NO_PHRASE) return idx;
+    if (text.empty()) return VOICE_NO_PHRASE; // keep "no index"
+
+    // Lowest unused phrase (0..254); if every slot has text, reuse phrase 00.
+    uint8_t n = 0;
+    while (n < VOICE_NO_PHRASE && !voice->get_text(n).empty()) ++n;
+    if (n >= VOICE_NO_PHRASE) n = 0;
+    m_pattern->event((size_t)track, (size_t)row, (size_t)col).sample_idx = n;
+    m_engine.mark_dirty();
+    return n;
+}
+
 void TrackerView::start_text_edit() {
     if (m_is_editing_text) return;
     
@@ -1209,7 +1259,10 @@ void TrackerView::start_text_edit() {
     
     VoiceInstrument* voice = static_cast<VoiceInstrument*>(inst);
     const auto& ev = m_pattern->event(m_cursor_track, m_cursor_row, m_cursor_col);
-    std::string current_text = voice->get_text(ev.sample_idx);
+    // A note with "no index" has no phrase yet: start the editor empty.
+    std::string current_text = (ev.sample_idx == VOICE_NO_PHRASE)
+                                   ? std::string()
+                                   : voice->get_text(ev.sample_idx);
     
     int fw = 0;
     int abs_f = m_cursor_col * 3 + 1;
@@ -1252,8 +1305,12 @@ void TrackerView::stop_text_edit(bool apply) {
         auto inst = track.instrument();
         if (inst && inst->type() == InstrumentType::Voice) {
             VoiceInstrument* voice = static_cast<VoiceInstrument*>(inst);
-            const auto& ev = m_pattern->event(m_cursor_track, m_cursor_row, m_cursor_col);
-            voice->set_text(new_text, ev.sample_idx);
+            // Typing text on a note that has no phrase index assigns it the
+            // lowest free phrase so the text is actually reachable.
+            uint8_t idx = ensure_voice_phrase_index(m_cursor_track, m_cursor_row,
+                                                    m_cursor_col, new_text);
+            if (idx != VOICE_NO_PHRASE)
+                voice->set_text(new_text, idx);
         }
     }
     

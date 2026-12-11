@@ -169,22 +169,45 @@ void VoiceInstrument::note_on(uint8_t note, uint8_t velocity, size_t column_inde
         return;
     }
     
-    // Stop last note on same column
-    note_off(column_index);
     m_last_note[column_index % 16] = note;
 
-    // Get text for this note from the specified phrase index (sample_index)
-    std::string text;
-    {
-        // Actually phrases aren't protected by mutex yet, but they are mostly changed from GUI thread.
-        // For robustness we should probably mutex phrases too if they change often.
-        text = m_phrases[sample_index];
-    }
-    
+    // Get text for this note from the specified phrase index (sample_index).
+    // VOICE_NO_PHRASE (or an empty phrase) means "no index": continue the
+    // currently playing phrase instead of selecting one.
+    const std::string text =
+        (sample_index == VOICE_NO_PHRASE) ? std::string() : m_phrases[sample_index];
+
     // Convert MIDI note to frequency (A4 = 440 Hz, note 69)
-    float note_freq = 440.0f * std::pow(2.0f, (note - 69) / 12.0f);
-    
-    if (!text.empty()) {
+    const float note_freq = 440.0f * std::pow(2.0f, (note - 69) / 12.0f);
+
+    if (text.empty()) {
+        // No phrase supplied: do NOT retrigger. If a phrase is still playing,
+        // keep it running from its current position and re-pitch it to this
+        // note. This lets one spoken phrase be "played" like an instrument:
+        // C-2 with phrase "it was not all bad 2026" starts the phrase, a later
+        // D-2 without a phrase continues "...bad 2026" at D-2 pitch.
+        // RT-safe: only the resampling increment changes, no synthesis/file I/O.
+        if (m_playing && m_active_audio && !m_current_text.empty() && m_current_pitch > 0.0f) {
+            const float target_pitch =
+                std::max(0.01f, std::min(100.0f, note_freq / 440.0f));
+            // set_pitch() usually set this already (called by Track::note_on
+            // just before us), but a direct note_on() (preview, etc.) may not
+            // have. m_current_pitch is the pitch the active audio was cached
+            // at, so this yields the correct absolute ratio. Crucially we do
+            // NOT touch m_playback_pos: play continues where it stopped.
+            m_playback_increment = target_pitch / m_current_pitch;
+        } else {
+            // Nothing to inherit and no phrase to start: stay silent.
+            m_playing = false;
+        }
+        return;
+    }
+
+    // A phrase was supplied: stop whatever is playing and start it fresh.
+    m_playing = false;
+    m_playback_pos = 0.0;
+    m_playback_increment = 1.0;
+    {
         // Check if already in cache to avoid synthesis in audio thread
         float pitch_factor = note_freq / 440.0f;
         std::string cache_key = make_cache_key(text, pitch_factor);
@@ -223,11 +246,6 @@ void VoiceInstrument::note_on(uint8_t note, uint8_t velocity, size_t column_inde
             }
             m_playing = false;
         }
-    } else if (!m_current_text.empty() && m_playing) {
-        // No text: pitch shift the current phrase to this note.
-        // RT-safe: pure resampling-factor update, no synthesis/file I/O.
-        m_playback_pos = 0.0;
-        m_playback_increment = 1.0;
     }
 }
 

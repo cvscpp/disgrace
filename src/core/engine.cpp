@@ -387,6 +387,9 @@ void Engine::panic() {
     for (auto& track : m_tracks) {
         track.panic();
     }
+    // All notes are silenced; drop the held-note/subtrack assignments so a
+    // lost note-off cannot keep a column reserved forever.
+    for (auto& slot : m_live_input) slot = LiveInputNote{};
 }
 void Engine::play() {
     // Starting playback (Space / Play button) operates on the navigated
@@ -572,13 +575,73 @@ void Engine::stop_sample_preview() {
     m_preview_via_track = -1;
 }
 
+size_t Engine::allocate_live_column(size_t track, uint8_t note, bool allow_add)
+{
+    if (m_patterns.empty() || track >= m_tracks.size()) return 0;
+    const size_t cols = pattern().column_count(track);
+    if (cols == 0) return 0;
+
+    // Columns already occupied by other held notes on this track.
+    bool used[MAX_COLS] = {};
+    for (size_t n = 0; n < 128; ++n) {
+        if (n == note) continue;
+        const LiveInputNote& s = m_live_input[n];
+        if (s.active && s.play_track == track && s.play_column < MAX_COLS)
+            used[s.play_column] = true;
+    }
+    for (size_t c = 0; c < cols && c < MAX_COLS; ++c) {
+        if (!used[c]) return c;
+    }
+    if (allow_add && cols < MAX_COLS) {
+        // Grow the track by one subtrack to host the extra chord voice.
+        // Subtrack counts are global per track, so this is applied to every
+        // pattern (columns are preallocated, no RT reallocation happens).
+        set_track_columns(track, cols + 1);
+        return cols;
+    }
+    return 0;
+}
+
+size_t Engine::allocate_record_column(size_t track, uint8_t note, bool allow_add)
+{
+    if (m_patterns.empty() || track >= m_tracks.size()) return 0;
+    const size_t cols = pattern().column_count(track);
+    if (cols == 0) return 0;
+
+    bool used[MAX_COLS] = {};
+    for (size_t n = 0; n < 128; ++n) {
+        if (n == note) continue;
+        const LiveInputNote& s = m_live_input[n];
+        if (s.recording && s.rec_track == track && s.rec_column < MAX_COLS)
+            used[s.rec_column] = true;
+    }
+    for (size_t c = 0; c < cols && c < MAX_COLS; ++c) {
+        if (!used[c]) return c;
+    }
+    if (allow_add && cols < MAX_COLS) {
+        set_track_columns(track, cols + 1);
+        return cols;
+    }
+    return 0;
+}
+
 void Engine::record_note(uint8_t note, size_t column)
 {
     size_t row = current_row();
     Pattern& current_pattern = pattern();
     const size_t rec_track = m_record_track.load(std::memory_order_relaxed);
     if (rec_track < current_pattern.track_count()) {
-        current_pattern.event(rec_track, row, column).note = note;
+        TrackEvent& ev = current_pattern.event(rec_track, row, column);
+        const bool was_empty = (ev.note == 255);
+        ev.note = note;
+        // Freshly recorded notes on a voice track default to "no phrase
+        // index" so they inherit the currently playing phrase instead of
+        // implicitly selecting phrase 00.
+        if (was_empty && ev.sample_idx == 0 && rec_track < m_tracks.size()) {
+            auto* inst = m_tracks[rec_track].instrument();
+            if (inst && inst->type() == InstrumentType::Voice)
+                ev.sample_idx = VOICE_NO_PHRASE;
+        }
     }
 }
 
@@ -698,11 +761,52 @@ void Engine::process_audio(const float* const* in_bufs, uint32_t num_ins, float*
         }
 
         if (status == 0x90 && msg.data2 != 0) {
-            m_tracks[target_track].note_on(msg.data1, msg.data2);
-            if (m_record_enabled && transport().is_playing()) record_note(msg.data1);
+            const uint8_t note = msg.data1 & 0x7F;
+            const bool playing = transport().is_playing();
+            const bool recording = m_record_enabled && playing;
+            size_t rec_track = m_record_track.load(std::memory_order_relaxed);
+            if (rec_track >= m_tracks.size()) rec_track = target_track;
+            const bool record_here = recording && rec_track == target_track;
+
+            // Give every held note its own subtrack. When recording into this
+            // same track, grow it as needed so the chord fits; plain audition
+            // only reuses columns that already exist.
+            const size_t play_col = allocate_live_column(target_track, note, record_here);
+            m_tracks[target_track].note_on(note, msg.data2, play_col);
+
+            LiveInputNote& slot = m_live_input[note];
+            slot.active      = true;
+            slot.play_track  = target_track;
+            slot.play_column = play_col;
+            slot.recording   = false;
+
+            if (recording) {
+                size_t rec_col;
+                if (rec_track == target_track) {
+                    rec_col = play_col;
+                } else {
+                    rec_col = allocate_record_column(rec_track, note, true);
+                }
+                slot.recording  = true;
+                slot.rec_track  = rec_track;
+                slot.rec_column = rec_col;
+                record_note(note, rec_col);
+            }
         } else if (status == 0x80 || (status == 0x90 && msg.data2 == 0)) {
-            m_tracks[target_track].note_off();
-            if (m_record_enabled && transport().is_playing()) record_note_off();
+            const uint8_t note = msg.data1 & 0x7F;
+            LiveInputNote& slot = m_live_input[note];
+            if (slot.active) {
+                const size_t off_track =
+                    slot.play_track < m_tracks.size() ? slot.play_track : target_track;
+                m_tracks[off_track].note_off(slot.play_column);
+                if (slot.recording) record_note_off(slot.rec_column);
+                slot = LiveInputNote{};
+            } else {
+                // Note began before this bookkeeping existed (or before
+                // recording armed); fall back to column 0.
+                m_tracks[target_track].note_off();
+                if (m_record_enabled && transport().is_playing()) record_note_off();
+            }
         }
     }
 

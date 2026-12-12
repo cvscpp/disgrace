@@ -95,6 +95,10 @@ private:
     uint8_t m_last_voice_idx = 255;  // Track which phrase index was last displayed
     bool m_voice_widgets_shown = false;
     wxString m_last_voice_text;
+    // True while the text field is being updated programmatically so the
+    // wxEVT_TEXT handler does not feed the displayed text back into the wrong
+    // phrase (which used to erase phrase text when the cursor moved).
+    bool m_voice_text_syncing = false;
     
     wxButton* m_voice_copy_btn;
     wxButton* m_voice_paste_btn;

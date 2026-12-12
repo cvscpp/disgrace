@@ -136,6 +136,9 @@ TrackerPanel::TrackerPanel(wxWindow* parent, Engine& engine)
     m_voice_text_field = new wxTextCtrl(this, wxID_ANY, "", wxDefaultPosition, wxSize(-1, 24));
     m_voice_text_field->Bind(wxEVT_TEXT, [this](wxCommandEvent& ev) {
         if (!m_voice_text_field || !m_tracker) return;
+        // Ignore echo events from update_voice_text_field(); only user edits
+        // should write text back into a phrase.
+        if (m_voice_text_syncing) return;
         int t = m_tracker->get_cursor_track();
         if (t < 0 || (size_t)t >= m_engine.track_count()) return;
         auto* inst = m_engine.track((size_t)t).instrument();
@@ -155,6 +158,9 @@ TrackerPanel::TrackerPanel(wxWindow* parent, Engine& engine)
             m_tracker->Refresh(false);
         }
         voice->set_text(text, idx);
+        // Remember what the field now shows so the periodic cursor sync does
+        // not treat it as stale and rewrite the control mid-edit.
+        m_last_voice_text = wxString::FromUTF8(text);
     });
     m_voice_text_field->Hide();
     voice_sizer->Add(m_voice_text_field, 1, wxEXPAND | wxALL, 2);
@@ -196,7 +202,10 @@ TrackerPanel::TrackerPanel(wxWindow* parent, Engine& engine)
             m_tracker->Refresh(false);
         }
         voice->set_text(m_voice_clipboard, idx);
-        m_voice_text_field->SetValue(wxString::FromUTF8(m_voice_clipboard));
+        m_voice_text_syncing = true;
+        m_voice_text_field->ChangeValue(wxString::FromUTF8(m_voice_clipboard));
+        m_voice_text_syncing = false;
+        m_last_voice_text = wxString::FromUTF8(m_voice_clipboard);
     });
     m_voice_paste_btn->Hide();
     voice_sizer->Add(m_voice_paste_btn, 0, wxALL, 2);
@@ -222,7 +231,10 @@ TrackerPanel::TrackerPanel(wxWindow* parent, Engine& engine)
                         std::string text = voice->get_text(idx);
                         if (text.find(m_voice_search_term) != std::string::npos) {
                             m_last_voice_idx = idx;
-                            m_voice_text_field->SetValue(wxString::FromUTF8(text));
+                            m_voice_text_syncing = true;
+                            m_voice_text_field->ChangeValue(wxString::FromUTF8(text));
+                            m_voice_text_syncing = false;
+                            m_last_voice_text = wxString::FromUTF8(text);
                             wxMessageBox(wxString::Format("Found '%s' at phrase index %d", search, idx), "Found");
                             return;
                         }
@@ -564,12 +576,20 @@ void TrackerPanel::update_voice_text_field() {
             wxString text = (phrase_idx == VOICE_NO_PHRASE)
                                 ? wxString()
                                 : wxString::FromUTF8(voice->get_text(phrase_idx));
+            // Update the tracked index BEFORE touching the control: the sync
+            // below must never write the displayed text into a stale phrase.
+            m_last_voice_idx = phrase_idx;
             if (text != m_last_voice_text) {
-                if (m_voice_text_field->GetValue() != text)
-                    m_voice_text_field->SetValue(text);
+                if (m_voice_text_field->GetValue() != text) {
+                    // ChangeValue (not SetValue) so no wxEVT_TEXT is emitted;
+                    // otherwise the handler would feed this text back into the
+                    // phrase, erasing another phrase's text as the cursor moves.
+                    m_voice_text_syncing = true;
+                    m_voice_text_field->ChangeValue(text);
+                    m_voice_text_syncing = false;
+                }
                 m_last_voice_text = text;
             }
-            m_last_voice_idx = phrase_idx;
             if (!m_voice_widgets_shown) {
                 m_voice_text_field->Show();
                 m_voice_copy_btn->Show();

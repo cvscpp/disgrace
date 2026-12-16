@@ -81,6 +81,7 @@ private:
     int m_last_octave = -1;
     int m_last_step = -1;
     bool m_last_record = false;
+    bool m_last_loop = false;
 
     wxDECLARE_EVENT_TABLE();
 };

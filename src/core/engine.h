@@ -153,6 +153,12 @@ public:
     // RT thread while playing and by the GUI when (re)starting playback, so it
     // is atomic. Never allowed to underflow (see process_audio).
     ::std::atomic<size_t> m_samples_until_next_tick{0};
+    // Incremented by the GUI thread whenever playback is stopped/rewound and
+    // restarted (pattern/song/position play modes). A sequencer tick already
+    // in flight on the audio thread checks this before committing its row/
+    // tick/order updates, so a stale tick from the previous playback cannot
+    // overwrite the freshly selected pattern or position.
+    ::std::atomic<uint32_t> m_play_epoch{0};
     int    m_current_tick = 0;
     ::std::atomic<size_t> m_current_row{0};
     ::std::atomic<size_t> m_order_pos{0};

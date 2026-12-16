@@ -377,6 +377,9 @@ void Engine::start() {
 }
 void Engine::stop() { 
     transport().stop();
+    // Invalidate any tick the audio thread may still be executing for the
+    // previous playback before the caller rewinds the sequencer state.
+    m_play_epoch.fetch_add(1, std::memory_order_acq_rel);
     EngineCommand cmd;
     cmd.type = EngineCommandType::Stop;
     m_cmd_queue.push(cmd);
@@ -413,6 +416,9 @@ void Engine::play() {
 void Engine::play_song() {
     stop();
     m_order_pos.store(0);
+    // Keep the editor position and the play position in step so follow-
+    // playback does not have to drag the tracker back from a stale entry.
+    m_edit_order_pos.store(0);
     if (!m_order.empty()) {
         set_active_pattern(m_order[0]);
     }
@@ -426,6 +432,24 @@ void Engine::play_song() {
 
 void Engine::play_pattern() {
     stop();
+    // The pattern being looped is the one currently selected in the editor.
+    // Pin the order position to it: otherwise the order position still points
+    // at the previously played entry, which used to make follow-playback
+    // switch the tracker (and the active pattern) to that previous pattern.
+    if (!m_order.empty()) {
+        const size_t pat_idx = m_active_pattern.load();
+        size_t pos = m_edit_order_pos.load();
+        if (pos >= m_order.size() || m_order[pos] != pat_idx) {
+            pos = order_npos;
+            for (size_t i = 0; i < m_order.size(); ++i) {
+                if (m_order[i] == pat_idx) { pos = i; break; }
+            }
+        }
+        if (pos != order_npos) {
+            m_edit_order_pos.store(pos);
+            m_order_pos.store(pos);
+        }
+    }
     m_current_row = 0;
     m_current_tick = 0;
     m_samples_until_next_tick.store(0);
@@ -657,12 +681,22 @@ void Engine::record_note_off(size_t column)
 
 void Engine::process_tick() 
 { 
+    // The GUI thread can stop/rewind/restart playback while this tick runs
+    // on the audio thread. Capture the playback epoch and only commit the
+    // tick's results if it did not change: otherwise a tick belonging to the
+    // previous pattern/song would overwrite the freshly selected state (the
+    // "Play Pattern" played the previous pattern symptom).
+    if (!transport().is_playing()) return;
+    const uint32_t epoch = m_play_epoch.load(std::memory_order_acquire);
     size_t pat_idx = m_active_pattern.load();
     if (pat_idx >= m_patterns.size()) return;
     Pattern& pat = *m_patterns[pat_idx];
 
-    if (m_current_tick == 0) {
-        size_t row = m_current_row;
+    const int  tick_in = m_current_tick;
+    size_t     row     = m_current_row.load(std::memory_order_relaxed);
+
+    if (tick_in == 0) {
+        if (epoch != m_play_epoch.load(std::memory_order_acquire)) return;
         for (size_t t = 0; t < m_tracks.size() && t < pat.track_count(); ++t) {
             // Row-scoped tracker effects should not leak into later rows.
             m_tracks[t].m_fx_state.retrig_ticks = 0;
@@ -685,32 +719,52 @@ void Engine::process_tick()
     }
 
     for (size_t t = 0; t < m_tracks.size(); ++t) {
-        m_tracks[t].process_tick(m_current_tick);
+        m_tracks[t].process_tick(tick_in);
     }
 
-    m_current_tick++;
-    if (m_current_tick >= m_timing.speed()) {
-        m_current_tick = 0;
-        m_current_row++;
-        if (m_current_row >= pat.row_count()) {
-            m_current_row = 0;
+    int  tick = tick_in + 1;
+    size_t order_pos = m_order_pos.load(std::memory_order_relaxed);
+    size_t next_pat_idx = pat_idx;
+    bool song_end = false;
+    if (tick >= m_timing.speed()) {
+        tick = 0;
+        row++;
+        if (row >= pat.row_count()) {
+            row = 0;
             if (!transport().m_loop_pattern.load()) {
-                size_t next_order_pos = m_order_pos.load() + 1;
+                size_t next_order_pos = order_pos + 1;
                 size_t end_pos = m_order_end.load();
                 if (end_pos == 0 && !m_order.empty()) end_pos = m_order.size() - 1;
 
                 if (next_order_pos > end_pos) {
-                    transport().stop();
-                    panic();
-                    return;
-                }
-                
-                if (next_order_pos < m_order.size()) {
-                    m_order_pos.store(next_order_pos);
-                    set_active_pattern(m_order[next_order_pos]);
+                    song_end = true;
+                } else if (next_order_pos < m_order.size()) {
+                    order_pos = next_order_pos;
+                    next_pat_idx = m_order[next_order_pos];
                 }
             }
         }
+    }
+
+    if (epoch != m_play_epoch.load(std::memory_order_acquire)) {
+        // Playback was stopped/rewound while this tick was running; drop the
+        // results instead of clobbering the new playback state.
+        return;
+    }
+
+    if (song_end) {
+        m_current_tick = 0;
+        m_current_row.store(0, std::memory_order_relaxed);
+        transport().stop();
+        panic();
+        return;
+    }
+
+    m_current_tick = tick;
+    m_current_row.store(row, std::memory_order_relaxed);
+    if (order_pos != m_order_pos.load(std::memory_order_relaxed)) {
+        m_order_pos.store(order_pos, std::memory_order_relaxed);
+        set_active_pattern(next_pat_idx);
     }
 }
 
@@ -827,13 +881,19 @@ void Engine::process_audio(const float* const* in_bufs, uint32_t num_ins, float*
         // clock computed samples_per_tick - ~SIZE_MAX, i.e. a huge negative
         // time (formats as "-2147483648:...").
         const bool playing = transport().is_playing();
+        const uint32_t epoch = m_play_epoch.load(std::memory_order_acquire);
         size_t block = nframes - processed;
         if (playing) {
             if (m_samples_until_next_tick == 0) {
                 process_tick();
-                m_samples_until_next_tick = m_timing.samples_per_tick();
+                // Only hand out a fresh tick budget if the tick did not
+                // notice a stop/rewind in the meantime; a rewind already set
+                // the phase to 0 so the new playback starts on the next pass.
+                if (epoch == m_play_epoch.load(std::memory_order_acquire) &&
+                    transport().is_playing())
+                    m_samples_until_next_tick = m_timing.samples_per_tick();
             }
-            block = std::min(block, m_samples_until_next_tick.load());
+            block = std::max<size_t>(1, std::min(block, m_samples_until_next_tick.load()));
         }
         block = std::min(block, MAX_BLOCK);
 
@@ -847,7 +907,7 @@ void Engine::process_audio(const float* const* in_bufs, uint32_t num_ins, float*
 
         render_block_multi(offset_out_bufs, num_outs, block, in_bufs ? offset_in_bufs : nullptr, num_ins);
         processed += block;
-        if (playing) {
+        if (playing && epoch == m_play_epoch.load(std::memory_order_acquire)) {
             // Saturating: never let the tick phase underflow.
             const size_t phase = m_samples_until_next_tick.load(std::memory_order_relaxed);
             m_samples_until_next_tick.store(phase > block ? phase - block : 0,
@@ -2075,21 +2135,19 @@ bool Engine::write_wav(const std::string& path, const std::vector<float>& l, con
 }
 
 double Engine::get_current_time_seconds() const {
+    // Always report the absolute song position, counted from the first order
+    // entry. The loop flag only controls whether playback advances to the next
+    // order entry; it must not make the clock restart from the beginning of
+    // the current pattern.
     size_t total_rows = 0;
-    
-    if (transport().m_loop_pattern.load()) {
-        // Only current pattern time
-        total_rows = m_current_row;
-    } else {
-        // Song time from beginning
-        for (size_t i = 0; i < m_order_pos.load() && i < m_order.size(); ++i) {
-            size_t pat_idx = m_order[i];
-            if (pat_idx < m_patterns.size()) {
-                total_rows += m_patterns[pat_idx]->row_count();
-            }
+    const size_t order_pos = m_order_pos.load();
+    for (size_t i = 0; i < order_pos && i < m_order.size(); ++i) {
+        size_t pat_idx = m_order[i];
+        if (pat_idx < m_patterns.size()) {
+            total_rows += m_patterns[pat_idx]->row_count();
         }
-        total_rows += m_current_row;
     }
+    total_rows += m_current_row;
     
     double samples = (double)total_rows * m_timing.samples_per_row();
     samples += (double)m_current_tick * m_timing.samples_per_tick();

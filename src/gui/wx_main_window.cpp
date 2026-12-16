@@ -337,7 +337,13 @@ void WxMainWindow::OnCharHook(wxKeyEvent& event) {
         case Action::Play: m_engine.play(); break;
         case Action::PlaySong: m_engine.play_song(); break;
         case Action::PlayPattern: m_engine.play_pattern(); break;
-        case Action::PlayFromPosition: m_engine.play_from_position(m_engine.current_row()); break;
+        case Action::PlayFromPosition: {
+            // "Play from current row" means the row under the tracker cursor,
+            // not the engine's stale playback row from the previous run.
+            int row = get_cursor_row();
+            m_engine.play_from_position(row > 0 ? (size_t)row : 0);
+            break;
+        }
         case Action::Stop: m_engine.stop(); break;
         case Action::Undo: 
             if (tracker_edit_focus()) { event.Skip(); break; }

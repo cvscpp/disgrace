@@ -336,8 +336,14 @@ void TrackerPanel::goto_order_pos(size_t pos) {
     if (pos >= m_engine.order_size()) pos = m_engine.order_size() - 1;
     m_engine.m_edit_order_pos.store(pos);
     size_t entry = m_engine.order_entry(pos);
-    if (entry != Engine::order_npos)
+    if (m_engine.is_playing()) {
+        // Navigating while playing seeks playback, like clicking the order
+        // row does. Changing only the active pattern left the pattern that
+        // was sounding swapped under the still-running order position.
+        m_engine.set_play_position(pos, 0);
+    } else if (entry != Engine::order_npos) {
         m_engine.set_active_pattern(entry);
+    }
     m_selected_order_idx = (int)pos;
     update_pattern_list();
 }
@@ -465,9 +471,14 @@ void TrackerPanel::update() {
             size_t engine_order_pos = m_engine.m_order_pos.load();
             if (m_engine.m_edit_order_pos.load() != engine_order_pos) {
                 m_engine.m_edit_order_pos.store(engine_order_pos);
-                size_t entry = m_engine.order_entry(engine_order_pos);
-                if (entry != Engine::order_npos)
-                    m_engine.set_active_pattern(entry);
+                tracker_changed = true;
+            }
+            // The engine owns the active pattern (all play modes and song
+            // playback set it); mirror it into the view without writing it
+            // back. Setting m_active_pattern from here used to drag playback
+            // to the stale order entry's pattern, so "Play Pattern" kept
+            // playing the previous pattern.
+            if (m_tracker->get_pattern() != &m_engine.pattern()) {
                 m_tracker->set_pattern(m_engine.pattern());
                 tracker_changed = true;
             }

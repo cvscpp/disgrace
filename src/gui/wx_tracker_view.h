@@ -53,6 +53,7 @@ public:
     void do_join_track(int direction);
 
     void set_current_row(int row);
+    const Pattern* get_pattern() const { return m_pattern; }
     int get_cursor_row() const { return m_cursor_row; }
     int get_cursor_track() const { return m_cursor_track; }
     int get_cursor_col() const { return m_cursor_col; }

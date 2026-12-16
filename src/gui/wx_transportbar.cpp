@@ -235,6 +235,15 @@ void TransportBar::update() {
         m_record->SetValue(recording);
         m_last_record = recording;
     }
+    // Play Pattern / Play From Position force the engine into loop mode and
+    // Play Song clears it. Mirror that into the Loop toggle: previously the
+    // button kept showing the old state, so pressing Play afterwards looped a
+    // pattern when the user expected the song to play.
+    const bool looping = m_engine.transport().m_loop_pattern.load();
+    if (looping != m_last_loop) {
+        m_loop->SetValue(looping);
+        m_last_loop = looping;
+    }
 
     auto state = m_engine.transport_state();
     double total_seconds = 0;

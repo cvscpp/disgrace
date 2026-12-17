@@ -29,13 +29,14 @@ namespace disgrace_ns
     {
     }
 
-    void disgrace_ns::SampleInstrument::note_on(uint8_t note, uint8_t velocity, size_t column_index, size_t offset_samples, uint8_t sample_index)
+    disgrace_ns::SampleVoice* disgrace_ns::SampleInstrument::prepare_voice(
+        uint8_t note, size_t column_index, uint8_t sample_index, float& freq)
     {
-        if (m_samples.empty()) return;
+        if (m_samples.empty()) return nullptr;
         uint8_t s_idx = (sample_index > 0 && sample_index <= m_samples.size()) ? (sample_index - 1) : m_selected_sample_index;
-        if (s_idx >= m_samples.size()) return;
+        if (s_idx >= m_samples.size()) return nullptr;
         auto& sample = m_samples[s_idx];
-        if (!sample.data) return;
+        if (!sample.data) return nullptr;
 
         // Cut previous note on SAME column - trackers usually hard-cut here.
         for (auto& v : m_voices) {
@@ -43,17 +44,33 @@ namespace disgrace_ns
                 v->panic();
             }
         }
-        
-        float freq = 440.0f * powf(2.0f, (int(note) - 69) / 12.0f);
+
+        freq = 440.0f * powf(2.0f, (int(note) - 69) / 12.0f);
         disgrace_ns::Voice* v = allocate_voice(column_index);
-        if (v) {
-            static_cast<disgrace_ns::SampleVoice*>(v)->set_sample(sample.data);
-            // Root note: triggering it reproduces the sample at its recorded
-            // speed/pitch; other notes resample relative to it.
-            static_cast<disgrace_ns::SampleVoice*>(v)->set_root(sample.root_note,
-                                                                sample.transpose_cents);
+        if (!v) return nullptr;
+
+        auto* sv = static_cast<disgrace_ns::SampleVoice*>(v);
+        sv->set_sample(sample.data);
+        // Root note: triggering it reproduces the sample at its recorded
+        // speed/pitch; other notes resample relative to it.
+        sv->set_root(sample.root_note, sample.transpose_cents);
+        return sv;
+    }
+
+    void disgrace_ns::SampleInstrument::note_on(uint8_t note, uint8_t velocity, size_t column_index, size_t offset_samples, uint8_t sample_index)
+    {
+        float freq = 0.0f;
+        if (SampleVoice* v = prepare_voice(note, column_index, sample_index, freq))
             v->start(note, velocity, freq, offset_samples);
-        }
+    }
+
+    void disgrace_ns::SampleInstrument::note_on_at_frame(uint8_t note, uint8_t velocity,
+                                                         size_t column_index, double frame_position,
+                                                         uint8_t sample_index)
+    {
+        float freq = 0.0f;
+        if (SampleVoice* v = prepare_voice(note, column_index, sample_index, freq))
+            v->start_at_frame(note, velocity, freq, frame_position);
     }
 
     void disgrace_ns::SampleInstrument::note_off(size_t column_index)

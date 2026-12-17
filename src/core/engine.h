@@ -104,6 +104,8 @@ public:
     void stop();
     void panic();
     void play();
+    // Start playback from the given row of the navigated order position.
+    void play(size_t row);
     void play_song();
     void play_pattern();
     void play_from_position(size_t row);

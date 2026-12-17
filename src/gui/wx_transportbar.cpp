@@ -169,7 +169,13 @@ TransportBar::TransportBar(wxWindow* parent, wxWindowID id, Engine& engine)
 }
 
 void TransportBar::on_play(wxCommandEvent& event) {
-    m_engine.play();
+    WxMainWindow* main_win = dynamic_cast<WxMainWindow*>(GetParent());
+    if (main_win) {
+        int row = main_win->get_cursor_row();
+        m_engine.play(row > 0 ? (size_t)row : 0);
+    } else {
+        m_engine.play();
+    }
 }
 
 void TransportBar::on_stop(wxCommandEvent& event) {

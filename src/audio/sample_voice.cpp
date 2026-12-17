@@ -45,12 +45,67 @@ namespace disgrace_ns
             return;
         }
 
-        m_position = (double)offset_samples;
         m_frequency = std::max(0.0, (double)freq);
         update_increment();
 
+        // offset_samples counts engine samples since the trigger. The sample
+        // advances m_increment frames per engine sample, so apply the pitch /
+        // sample-rate ratio to resume at the matching spot in the sample.
+        begin_at((double)offset_samples * m_increment, velocity);
+    }
+
+    void disgrace_ns::SampleVoice::start_at_frame(uint8_t note,
+                            uint8_t velocity,
+                            float freq,
+                            double frame_position)
+    {
+        (void)note;
+        if (!m_sample || m_sample->left.empty() ||
+            m_sample->sample_rate <= 0 || m_engine_rate <= 0.0) {
+            m_active = false;
+            m_env.reset();
+            return;
+        }
+
+        m_frequency = std::max(0.0, (double)freq);
+        update_increment();
+        begin_at(frame_position, velocity);
+    }
+
+    void disgrace_ns::SampleVoice::begin_at(double position_frames, uint8_t velocity)
+    {
+        const size_t sample_size = m_sample->left.size();
+        const size_t effective_end =
+            (m_end_pos > 0) ? std::min(m_end_pos, sample_size) : sample_size;
+        if (effective_end == 0) {
+            m_active = false;
+            m_env.reset();
+            return;
+        }
+
+        double position = std::max(0.0, position_frames);
+
+        if (m_loop_enabled && effective_end > m_loop_start) {
+            // Fold a position past the loop end back into the loop region.
+            if (position >= (double)m_loop_start) {
+                const double loop_len = (double)(effective_end - m_loop_start);
+                if (loop_len > 0.0)
+                    position = (double)m_loop_start +
+                               std::fmod(position - (double)m_loop_start, loop_len);
+            }
+        } else if (position >= (double)effective_end) {
+            // A one-shot sample has already finished by the time playback
+            // starts here. Starting it at the end would only render silence,
+            // so do not activate a voice at all.
+            m_position = (double)effective_end;
+            m_env.reset();
+            m_active = false;
+            return;
+        }
+
+        m_position = position;
         m_volume = velocity / 127.f;
-         m_env.note_on();
+        m_env.note_on();
         m_active = true;
     }
 

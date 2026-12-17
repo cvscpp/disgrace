@@ -31,10 +31,22 @@ namespace disgrace_ns
         SampleVoice(std::shared_ptr<disgrace_ns::SampleData> data,
                     double engine_rate);
 
+        // offset_samples is the number of *engine* samples elapsed since the
+        // note was triggered (e.g. playback starts n rows after the trigger).
+        // It is converted to a sample-frame position using the voice's
+        // playback increment, so the sample resumes where it would have been.
         void start(uint8_t note,
                    uint8_t velocity,
                    float freq,
                    size_t offset_samples = 0) override;
+
+        // Start at an explicit position inside the sample (sample frames).
+        // Used by waveform preview/selection seeks where no time conversion
+        // is wanted.
+        void start_at_frame(uint8_t note,
+                            uint8_t velocity,
+                            float freq,
+                            double frame_position);
 
                    void stop() override;
                    void panic() override;
@@ -74,6 +86,8 @@ namespace disgrace_ns
                    }
 
     private:
+        void begin_at(double position_frames, uint8_t velocity);
+
         void update_increment() {
             if (m_sample && m_sample->sample_rate > 0 && m_engine_rate > 0.0 && m_root_freq > 0.0f)
                 m_increment = (m_frequency / m_root_freq) * m_transpose_factor *

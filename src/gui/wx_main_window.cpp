@@ -334,7 +334,14 @@ void WxMainWindow::OnCharHook(wxKeyEvent& event) {
     }
 
     switch (action) {
-        case Action::Play: m_engine.play(); break;
+        case Action::Play: {
+            // Play starts at the tracker cursor row (the same row the stopped
+            // clock refers to), so notes/samples triggered earlier in the
+            // pattern are chased from that position.
+            int row = get_cursor_row();
+            m_engine.play(row > 0 ? (size_t)row : 0);
+            break;
+        }
         case Action::PlaySong: m_engine.play_song(); break;
         case Action::PlayPattern: m_engine.play_pattern(); break;
         case Action::PlayFromPosition: {

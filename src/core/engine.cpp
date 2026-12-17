@@ -395,6 +395,10 @@ void Engine::panic() {
     for (auto& slot : m_live_input) slot = LiveInputNote{};
 }
 void Engine::play() {
+    play(m_current_row.load());
+}
+
+void Engine::play(size_t row) {
     // Starting playback (Space / Play button) operates on the navigated
     // edit position, not on wherever playback last stopped: without this,
     // moving to pattern m while stopped and pressing Play would resume the
@@ -404,7 +408,7 @@ void Engine::play() {
         size_t pos = m_edit_order_pos.load();
         if (pos >= m_order.size()) pos = m_order.size() - 1;
         m_edit_order_pos.store(pos);
-        set_play_position(pos, m_current_row);
+        set_play_position(pos, row);
         // set_play_position -> stop() enqueues Stop. A bare transport().play()
         // is undone on the next audio callback. start() enqueues Play after
         // that Stop so the command queue ends in the playing state.
@@ -467,6 +471,13 @@ void Engine::play_from_position(size_t row) {
         m_order_pos.store(pos);
         set_active_pattern(m_order[pos]);
     }
+    // Clamp like set_play_position: the cursor row may be stale after a
+    // pattern change or resize.
+    if (!m_patterns.empty()) {
+        const size_t rows = pattern().row_count();
+        if (rows == 0) row = 0;
+        else if (row >= rows) row = rows - 1;
+    }
     m_current_row = row;
     m_current_tick = 0;
     m_samples_until_next_tick.store(0);
@@ -494,42 +505,88 @@ void Engine::set_play_position(size_t order_pos, size_t row) {
     m_current_row = row;
     m_current_tick = 0;
     m_samples_until_next_tick.store(0);
+    // Resume notes/samples that were triggered earlier than the new start
+    // position (the "follow the sample" behaviour). This runs for Play from
+    // stopped as well, not only when seeking during playback.
+    auto_seek();
     if (was_playing) {
         transport().set_loop(was_looping);
-        auto_seek();
         start();
     }
 }
 
 void Engine::auto_seek() {
-    size_t pat_idx = m_active_pattern.load();
+    const size_t pat_idx = m_active_pattern.load();
     if (pat_idx >= m_patterns.size()) return;
-    
-    Pattern& pat = *m_patterns[pat_idx];
-    size_t target_row = m_current_row;
+
+    const Pattern& pat = *m_patterns[pat_idx];
+    const size_t target_row = m_current_row.load();
+    const size_t cur_order = m_order_pos.load();
+    // Only walk earlier order entries when the active pattern really is the
+    // one at the play position; otherwise the row math would be bogus.
+    const bool order_matches =
+        cur_order < m_order.size() && m_order[cur_order] == pat_idx;
 
     for (size_t t = 0; t < m_tracks.size() && t < pat.track_count(); ++t) {
-        size_t num_cols = pat.column_count(t);
+        const size_t num_cols = pat.column_count(t);
         for (size_t c = 0; c < num_cols; ++c) {
             int found_row = -1;
             uint8_t found_note = 255;
             uint8_t found_vol = 255;
+            uint8_t found_sample = 0;
+            size_t elapsed_rows = 0;
 
+            // Scan backwards in the active pattern first.
             for (int r = (int)target_row - 1; r >= 0; --r) {
                 const auto& ev = pat.event(t, (size_t)r, c);
-                if (ev.note == 254) break; 
+                if (ev.note == 254) break;
                 if (ev.note != 255) {
                     found_row = r;
                     found_note = ev.note;
                     found_vol = ev.volume;
-                    break; 
+                    found_sample = ev.sample_idx;
+                    elapsed_rows = target_row - (size_t)r;
+                    break;
+                }
+            }
+
+            // Nothing here: if the note was triggered in an earlier order
+            // entry and no note-off intervened, follow it across the pattern
+            // boundary (matters when seeking into a later song section).
+            if (found_row == -1 && order_matches) {
+                size_t rows_before = target_row;
+                bool cut = false;
+                for (size_t q = cur_order; q-- > 0; ) {
+                    const size_t pidx = m_order[q];
+                    if (pidx >= m_patterns.size()) break;
+                    const Pattern& pp = *m_patterns[pidx];
+                    const size_t prow = pp.row_count();
+                    if (c < pp.column_count(t)) {
+                        for (int r = (int)prow - 1; r >= 0; --r) {
+                            const auto& ev = pp.event(t, (size_t)r, c);
+                            if (ev.note == 254) { cut = true; break; }
+                            if (ev.note != 255) {
+                                found_row = r;
+                                found_note = ev.note;
+                                found_vol = ev.volume;
+                                found_sample = ev.sample_idx;
+                                elapsed_rows = rows_before + (prow - (size_t)r);
+                                break;
+                            }
+                        }
+                    }
+                    if (found_row != -1 || cut) break;
+                    rows_before += prow;
                 }
             }
 
             if (found_row != -1 && found_note != 255 && found_note != 254) {
-                size_t row_diff = target_row - (size_t)found_row;
-                size_t offset_samples = row_diff * m_timing.samples_per_row();
-                m_tracks[t].note_on(found_note, found_vol == 255 ? 100 : found_vol, c, offset_samples);
+                // elapsed_rows is in tracker rows; offset_samples is elapsed
+                // *engine* samples, which the voices convert to their own
+                // sample position (SampleVoice applies its playback rate).
+                const size_t offset_samples = elapsed_rows * m_timing.samples_per_row();
+                m_tracks[t].note_on(found_note, found_vol == 255 ? 100 : found_vol,
+                                    c, offset_samples, found_sample);
             }
         }
     }
@@ -582,10 +639,11 @@ void Engine::start_sample_preview(std::shared_ptr<SampleData> data, int via_trac
         m_preview_playback_pos.store(-1);
     } else {
         m_preview_voice = std::make_unique<SampleVoice>(data, m_sample_rate);
-        m_preview_voice->start(69, 100, 440.0f, sel_start);
         size_t data_size = data ? data->left.size() : 0;
         size_t end = (sel_end > sel_start && sel_end <= data_size) ? sel_end : 0;
         m_preview_voice->set_region(end, loop, sel_start);
+        // sel_start is a sample-frame position (bypass time conversion).
+        m_preview_voice->start_at_frame(69, 100, 440.0f, (double)sel_start);
     }
 }
 

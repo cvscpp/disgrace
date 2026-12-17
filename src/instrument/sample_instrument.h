@@ -50,6 +50,11 @@ namespace disgrace_ns
         SampleInstrument(double engine_rate);
 
         void note_on(uint8_t note, uint8_t velocity, size_t column_index = 0, size_t offset_samples = 0, uint8_t sample_index = 0) override;
+        // Start at an explicit position inside the sample (sample frames).
+        // Used for previewing a waveform selection; bypasses the engine-time
+        // offset conversion performed by note_on().
+        void note_on_at_frame(uint8_t note, uint8_t velocity, size_t column_index,
+                              double frame_position, uint8_t sample_index = 0);
         void note_off(size_t column_index = 0) override;
         void panic() override;
         void set_sample_rate(double sr) override;
@@ -88,6 +93,9 @@ namespace disgrace_ns
         ::std::unique_ptr<disgrace_ns::Voice> create_voice() override;
 
     private:
+        SampleVoice* prepare_voice(uint8_t note, size_t column_index,
+                                   uint8_t sample_index, float& freq);
+
         struct UndoState {
             std::vector<std::shared_ptr<disgrace_ns::SampleData>> undo_stack;
             std::vector<std::shared_ptr<disgrace_ns::SampleData>> redo_stack;

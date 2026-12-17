@@ -2150,7 +2150,11 @@ void InstrumentPanel::on_sample_play(wxCommandEvent& event) {
 
     if (track_for_fx >= 0) {
         inst.note_off();
-        inst.note_on(69, 100, 0, has_sel ? sel_start : 0);
+        // sel_start is a sample-frame position, not elapsed engine time.
+        if (has_sel)
+            sampler->note_on_at_frame(69, 100, 0, (double)sel_start);
+        else
+            sampler->note_on(69, 100, 0);
         m_engine.start_sample_preview(nullptr, track_for_fx);
     } else {
         inst.note_off();

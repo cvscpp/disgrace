@@ -88,6 +88,11 @@ namespace disgrace_ns
         bool can_redo(size_t index) const;
 
         double voice_position() const;
+        // Position (in sample frames) of a currently sounding voice that is
+        // playing the given sample entry, or -1 when that sample is silent.
+        // Safe to poll from the GUI thread (uses the voice's published
+        // position, not the audio-thread-owned one).
+        double playing_position_for_sample(size_t sample_index) const;
 
     protected:
         ::std::unique_ptr<disgrace_ns::Voice> create_voice() override;

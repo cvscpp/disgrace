@@ -28,6 +28,7 @@ namespace disgrace_ns
     : m_sample(data),
     m_engine_rate(engine_rate)
     {
+        m_ui_sample.store(data.get(), std::memory_order_relaxed);
         m_env.set_sample_rate(engine_rate);
         m_env.set(0.005f, 0.05f, 0.9f, 0.2f);
     }
@@ -42,6 +43,7 @@ namespace disgrace_ns
             m_sample->sample_rate <= 0 || m_engine_rate <= 0.0) {
             m_active = false;
             m_env.reset();
+            m_ui_position.store(-1.0, std::memory_order_relaxed);
             return;
         }
 
@@ -64,6 +66,7 @@ namespace disgrace_ns
             m_sample->sample_rate <= 0 || m_engine_rate <= 0.0) {
             m_active = false;
             m_env.reset();
+            m_ui_position.store(-1.0, std::memory_order_relaxed);
             return;
         }
 
@@ -74,6 +77,7 @@ namespace disgrace_ns
 
     void disgrace_ns::SampleVoice::begin_at(double position_frames, uint8_t velocity)
     {
+        m_ui_position.store(-1.0, std::memory_order_relaxed);
         const size_t sample_size = m_sample->left.size();
         const size_t effective_end =
             (m_end_pos > 0) ? std::min(m_end_pos, sample_size) : sample_size;
@@ -107,6 +111,7 @@ namespace disgrace_ns
         m_volume = velocity / 127.f;
         m_env.note_on();
         m_active = true;
+        m_ui_position.store(m_position, std::memory_order_relaxed);
     }
 
     void disgrace_ns::SampleVoice::stop()
@@ -118,6 +123,7 @@ namespace disgrace_ns
     {
         m_env.reset();
         m_active = false;
+        m_ui_position.store(-1.0, std::memory_order_relaxed);
     }
 
     void disgrace_ns::SampleVoice::set_pitch(float freq)
@@ -156,6 +162,9 @@ namespace disgrace_ns
                               float* out_r,
                               size_t frames)
     {
+        // Clear the published position first; the early returns below (voice
+        // finished or invalid data) leave it at -1 so the GUI hides the cursor.
+        m_ui_position.store(-1.0, std::memory_order_relaxed);
         if (!m_env.active() || !m_sample)
         {
             m_active = false;
@@ -251,6 +260,8 @@ namespace disgrace_ns
 
         if (!m_env.active())
             m_active = false;
+        if (m_active)
+            m_ui_position.store(m_position, std::memory_order_relaxed);
     }
 
 

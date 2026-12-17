@@ -657,9 +657,31 @@ InstrumentPanel::InstrumentPanel(wxWindow* parent, Engine& engine)
                 m_waveform_view->set_sample(data, m_engine.recording_frames());
             }
         }
-        // Update waveform playback cursor
+        // Update waveform playback cursor. While the sequencer (or a preview)
+        // plays the sample currently shown in the waveform, draw its position;
+        // only a voice of this sampler playing this exact sample qualifies,
+        // so another sample sounding on the same instrument is ignored.
         if (m_waveform_view) {
-            m_waveform_view->set_playback_pos(m_engine.preview_playback_pos());
+            int64_t pos = -1;
+            if (m_selected_instrument >= 0 &&
+                m_selected_instrument < (int)m_engine.instrument_count()) {
+                auto& inst = m_engine.instrument(m_selected_instrument);
+                if (inst.type() == InstrumentType::Sampler) {
+                    auto* sampler = static_cast<SampleInstrument*>(&inst);
+                    size_t sel = (m_selected_sample >= 0 &&
+                                  m_selected_sample < (int)sampler->sample_count())
+                                     ? (size_t)m_selected_sample
+                                     : sampler->selected_sample();
+                    if (sel < sampler->sample_count()) {
+                        const double p = sampler->playing_position_for_sample(sel);
+                        if (p >= 0.0) pos = (int64_t)p;
+                    }
+                }
+            }
+            // Standalone preview (Instrument tab Play without FX routing)
+            // bypasses the instrument's voices; the engine tracks it instead.
+            if (pos < 0) pos = m_engine.preview_playback_pos();
+            m_waveform_view->set_playback_pos(pos);
         }
         // Recording status label
         if (m_rec_status_lbl) {

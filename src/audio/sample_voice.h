@@ -18,6 +18,7 @@
 
 #pragma once
 #include <memory>
+#include <atomic>
 #include "voice.h"
 #include "sample_data.h"
 #include "adsr.h"
@@ -54,7 +55,10 @@ namespace disgrace_ns
                    void set_pitch(float freq) override;
                    void set_volume(float vol) override;
                    void set_engine_rate(double sr);
-                   void set_sample(std::shared_ptr<disgrace_ns::SampleData> data) { m_sample = data; }
+                   void set_sample(std::shared_ptr<disgrace_ns::SampleData> data) {
+                       m_sample = data;
+                       m_ui_sample.store(data.get(), std::memory_order_release);
+                   }
 
                    // Root note the sample was recorded at (MIDI number) plus
                    // an extra transpose in cents (Renoise Transpose/Finetune;
@@ -73,6 +77,15 @@ namespace disgrace_ns
 
                                 bool active() const override;
                    double position() const { return m_position; }
+
+                   // Thread-safe position for GUI polling: sample-frame
+                   // position while the voice is sounding, -1 otherwise.
+                   double ui_position() const {
+                       return m_ui_position.load(std::memory_order_relaxed);
+                   }
+                   const disgrace_ns::SampleData* sample_data() const {
+                       return m_ui_sample.load(std::memory_order_acquire);
+                   }
 
                    // Set an exclusive end position (0 = whole sample) and optional loop.
                    void set_region(size_t end_pos, bool loop, size_t loop_start) {
@@ -106,6 +119,11 @@ namespace disgrace_ns
 
         float m_volume = 1.f;
         bool m_active = false;
+        // Last position published for the GUI (audio thread writes, GUI reads).
+        std::atomic<double> m_ui_position{-1.0};
+        // Sample identity published for GUI matching (set_sample runs on the
+        // audio or GUI thread; the GUI polls sample_data() safely).
+        std::atomic<const disgrace_ns::SampleData*> m_ui_sample{nullptr};
 
         size_t m_end_pos = 0;       // 0 = full sample
         bool m_loop_enabled = false;

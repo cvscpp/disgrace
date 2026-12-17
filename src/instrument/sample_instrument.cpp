@@ -276,7 +276,25 @@ namespace disgrace_ns
             m_engine_rate);
     }
 
+    double disgrace_ns::SampleInstrument::playing_position_for_sample(size_t sample_index) const {
+        if (sample_index >= m_samples.size() || !m_samples[sample_index].data)
+            return -1.0;
+        const SampleData* target = m_samples[sample_index].data.get();
+        for (const auto& v : m_voices) {
+            if (!v) continue;
+            const auto* sv = static_cast<const disgrace_ns::SampleVoice*>(v.get());
+            if (sv->sample_data() != target) continue;
+            const double pos = sv->ui_position();
+            if (pos >= 0.0) return pos;
+        }
+        return -1.0;
+    }
+
     double disgrace_ns::SampleInstrument::voice_position() const {
+        // Prefer the voice playing the selected sample: with several samples
+        // sounding at once the waveform should follow the one on screen.
+        const double sel_pos = playing_position_for_sample(m_selected_sample_index);
+        if (sel_pos >= 0.0) return sel_pos;
         for (auto& v : m_voices) {
             if (v && v->active())
                 return static_cast<const disgrace_ns::SampleVoice*>(v.get())->position();

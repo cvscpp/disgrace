@@ -14,6 +14,16 @@ wxBEGIN_EVENT_TABLE(AnalogVUMeter, wxPanel)
     EVT_PAINT(AnalogVUMeter::OnPaint)
 wxEND_EVENT_TABLE()
 
+namespace {
+// Shared with draw_needle(): map a linear level to the 0..1 needle deflection
+// on the -40..+3 dB scale.
+float needle_norm(float level) {
+    const float db = 20.0f * std::log10(level + 1e-5f);
+    const float norm = (db - -40.0f) / (3.0f - -40.0f);
+    return std::max(0.0f, std::min(1.0f, norm));
+}
+} // namespace
+
 AnalogVUMeter::AnalogVUMeter(wxWindow* parent, wxWindowID id, Engine& engine)
     : wxPanel(parent, id), m_engine(engine)
 {
@@ -21,17 +31,31 @@ AnalogVUMeter::AnalogVUMeter(wxWindow* parent, wxWindowID id, Engine& engine)
 }
 
 void AnalogVUMeter::level(float l) {
+    l = std::clamp(l, 0.0f, 2.0f);
+    if (l < 1e-5f) l = 0.0f;
     m_level = l;
-    
-    // VU Meter ballistics: Rise ~200ms, fall ~550ms to 95%
-    if (m_level > m_smooth_level) {
-        m_smooth_level += (m_level - m_smooth_level) * 0.1f;
-    } else {
-        m_smooth_level += (m_level - m_smooth_level) * 0.03f;
+
+    // Time-based VU ballistics so the needle moves at the same speed
+    // regardless of the polling rate.
+    const auto now = std::chrono::steady_clock::now();
+    float dt = 0.016f;
+    if (m_has_last_update) {
+        dt = std::chrono::duration<float>(now - m_last_update).count();
+        dt = std::clamp(dt, 0.0f, 0.25f);
     }
+    m_has_last_update = true;
+    m_last_update = now;
+
+    constexpr float kRiseTau = 0.060f;
+    constexpr float kFallTau = 0.200f;
+    const float tau = (m_level > m_smooth_level) ? kRiseTau : kFallTau;
+    m_smooth_level += (m_level - m_smooth_level) * (1.0f - std::exp(-dt / tau));
+    if (m_smooth_level < 1e-5f) m_smooth_level = 0.0f;
 
     if (!IsShownOnScreen()) return;
-    int bucket = (int)(m_smooth_level * 250.0f);
+    // Bucket by needle deflection (dB scale), not linear level, so the
+    // needle actually repaints while moving near the bottom of the scale.
+    int bucket = (int)(needle_norm(m_smooth_level) * 1000.0f);
     if (bucket == m_last_bucket && m_face.IsOk()) return;
     m_last_bucket = bucket;
     Refresh(false);
@@ -52,9 +76,7 @@ void AnalogVUMeter::OnPaint(wxPaintEvent& event) {
 }
 
 void AnalogVUMeter::draw_needle(wxDC& dc, int w, int h) {
-    float db = 20.0f * log10f(m_smooth_level + 0.00001f);
-    float norm = (db - -40.0f) / (3.0f - -40.0f);
-    norm = std::max(0.0f, std::min(1.0f, norm));
+    float norm = needle_norm(m_smooth_level);
     int centerX = w / 2;
     int centerY = h * 1.3;
     int radius = centerY - 5;

@@ -21,34 +21,40 @@ VUMeter::VUMeter(wxWindow* parent, wxWindowID id, Engine& engine, bool horizonta
 
 void VUMeter::level(float l) {
     l = std::clamp(l, 0.0f, 2.0f);
+    // Treat inaudible residuals as silence so the meter can reach true zero.
+    if (l < 1e-5f) l = 0.0f;
 
-    const float previous_level = m_level;
-    const float previous_peak = m_peak_hold;
-    const float attack = 0.1f;
-    const float release = 0.03f;
-
-    if (l > m_level) {
-        m_level += (l - m_level) * attack;
-    } else {
-        m_level += (l - m_level) * release;
+    // Time-based ballistics: the same meter must decay at the same rate
+    // whether its caller polls at 60 Hz (transport bar) or lower (mixer).
+    const auto now = std::chrono::steady_clock::now();
+    float dt = 0.016f;
+    if (m_has_last_update) {
+        dt = std::chrono::duration<float>(now - m_last_update).count();
+        dt = std::clamp(dt, 0.0f, 0.25f);
     }
+    m_has_last_update = true;
+    m_last_update = now;
 
-    if (m_level > m_peak_hold) {
+    constexpr float kAttackTau  = 0.015f; // fast rise (~15 ms)
+    constexpr float kReleaseTau = 0.20f;  // fall to -60 dB in ~1.4 s
+    const float tau = (l > m_level) ? kAttackTau : kReleaseTau;
+    const float coef = 1.0f - std::exp(-dt / tau);
+    m_level += (l - m_level) * coef;
+    if (m_level < 1e-5f) m_level = 0.0f;
+
+    // Peak marker: hold for a moment, then fall with the release time.
+    constexpr float kPeakHoldSeconds = 0.75f;
+    if (m_level >= m_peak_hold) {
         m_peak_hold = m_level;
-        m_peak_timer = 20;
-    } else if (m_peak_timer > 0) {
-        --m_peak_timer;
+        m_peak_hold_seconds = kPeakHoldSeconds;
+    } else if (m_peak_hold_seconds > 0.0f) {
+        m_peak_hold_seconds = std::max(0.0f, m_peak_hold_seconds - dt);
     } else {
-        m_peak_hold += (m_level - m_peak_hold) * 0.1f;
-        if (m_peak_hold < m_level) {
-            m_peak_hold = m_level;
-        }
+        m_peak_hold += (m_level - m_peak_hold) * (1.0f - std::exp(-dt / kReleaseTau));
+        if (m_peak_hold < m_level) m_peak_hold = m_level;
+        if (m_peak_hold < 1e-5f) m_peak_hold = 0.0f;
     }
 
-    if (std::fabs(previous_level - m_level) < 0.0001f &&
-        std::fabs(previous_peak - m_peak_hold) < 0.0001f) {
-        return;
-    }
     if (!IsShownOnScreen()) return;
 
     wxSize size = GetClientSize();
@@ -125,10 +131,12 @@ void VUMeter::paint_meter(wxDC& dc) {
             }
         }
 
-        int peak_x = (int)(peak_norm * w);
-        dc.SetBrush(wxBrush(wxColour(255, 255, 255)));
-        dc.SetPen(wxPen(wxColour(255, 255, 255)));
-        dc.DrawLine(peak_x, 0, peak_x, h);
+        if (peak_norm > 0.0f) {
+            int peak_x = (int)(peak_norm * w);
+            dc.SetBrush(wxBrush(wxColour(255, 255, 255)));
+            dc.SetPen(wxPen(wxColour(255, 255, 255)));
+            dc.DrawLine(peak_x, 0, peak_x, h);
+        }
     } else {
         int green_end = (int)(0.7f * h);
         int yellow_end = (int)(0.9f * h);
@@ -154,10 +162,12 @@ void VUMeter::paint_meter(wxDC& dc) {
             }
         }
 
-        int peak_y = h - (int)(peak_norm * h);
-        dc.SetBrush(wxBrush(wxColour(255, 255, 255)));
-        dc.SetPen(wxPen(wxColour(255, 255, 255)));
-        dc.DrawLine(0, peak_y, w, peak_y);
+        if (peak_norm > 0.0f) {
+            int peak_y = h - (int)(peak_norm * h);
+            dc.SetBrush(wxBrush(wxColour(255, 255, 255)));
+            dc.SetPen(wxPen(wxColour(255, 255, 255)));
+            dc.DrawLine(0, peak_y, w, peak_y);
+        }
     }
 }
 

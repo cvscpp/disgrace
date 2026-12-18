@@ -1091,17 +1091,24 @@ void Engine::render_block_multi(float** out_bufs, uint32_t num_outs, size_t fram
         }
     }
 
-    // Update per-channel input peak levels for GUI meters.
-    if (in_bufs) {
+    // Update per-channel input peak levels for GUI meters. The fall is
+    // time-based (~0.25 s time constant) so it does not depend on the
+    // buffer size and the meter drops to zero promptly once the input goes
+    // silent. Decay is applied even when in_bufs is null so a stale level
+    // can never remain frozen.
+    {
+        const float block_seconds =
+            (float)frames / (float)std::max(1u, m_sample_rate);
+        const float decay = std::max(0.0f, 1.0f - block_seconds / 0.25f);
         for (uint32_t ch = 0; ch < m_num_ins && ch < MAX_INS; ++ch) {
             float peak = 0.0f;
-            if (in_bufs[ch]) {
+            if (in_bufs && in_bufs[ch]) {
                 for (size_t i = 0; i < frames; ++i)
                     peak = std::max(peak, std::abs(in_bufs[ch][i]));
             }
             float prev = m_input_levels[ch].load(std::memory_order_relaxed);
-            // Fast attack, ~1.5 s decay at 48 kHz / 256 frames (≈187 blocks/s).
-            float next = (peak > prev) ? peak : prev * 0.9985f;
+            float next = (peak > prev) ? peak : prev * decay;
+            if (next < 1e-5f) next = 0.0f;
             m_input_levels[ch].store(next, std::memory_order_relaxed);
         }
     }

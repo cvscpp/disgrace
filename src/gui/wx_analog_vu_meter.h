@@ -3,6 +3,7 @@
 #include <wx/wxprec.h>
 #include <wx/panel.h>
 #include <wx/bitmap.h>
+#include <chrono>
 
 namespace disgrace_ns {
 
@@ -24,6 +25,8 @@ private:
     Engine& m_engine;
     float m_level = 0.0f;
     float m_smooth_level = 0.0f;
+    std::chrono::steady_clock::time_point m_last_update;
+    bool m_has_last_update = false;
     int m_last_bucket = -1;
     wxBitmap m_face;
 

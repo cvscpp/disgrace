@@ -232,10 +232,10 @@ void WxMainWindow::OnTimer(wxTimerEvent& event) {
     // Hidden notebook pages must not paint. IsShownOnScreen() is also true
     // for a panel that has been reparented into a detached frame.
     auto shown = [](wxWindow* w) { return w && w->IsShownOnScreen(); };
-    // Mixer meters are one window each. ~20 Hz is enough for a meter and
-    // keeps a 16-track desk from flooding the GUI thread.
+    // Mixer meters are one window each; 30 Hz is smooth while keeping a
+    // 16-track desk from flooding the GUI thread.
     static int meter_div = 0;
-    if (shown(m_mixer_panel) && ((++meter_div % 3) == 0))
+    if (shown(m_mixer_panel) && ((++meter_div % 2) == 0))
         m_mixer_panel->update_meters();
     if (shown(m_tracker_panel)) {
         if (m_engine.transport_state() != TransportState::Stopped)

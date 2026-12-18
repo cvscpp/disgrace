@@ -235,6 +235,10 @@ private:
     void on_save_sample(wxCommandEvent& event);
     void on_sample_play(wxCommandEvent& event);
     void on_sample_stop(wxCommandEvent& event);
+    // Start a sampler preview at start_frame (sample frames). A non-zero
+    // end_frame > start_frame limits playback to [start_frame, end_frame);
+    // otherwise playback runs to the end of the sample.
+    void preview_sampler_from(size_t start_frame, size_t end_frame, bool loop);
     void on_record_sample(wxCommandEvent& event);
     void on_mono_toggle(wxCommandEvent& event);
 

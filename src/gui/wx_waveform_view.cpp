@@ -353,6 +353,13 @@ void WaveformView::OnMouseDown(wxMouseEvent& event) {
     x = std::clamp(x, 0, W);
     size_t pos = view_start + (size_t)((double)x / W * (view_end - view_start));
 
+    // Track press origin so a press/release without movement can be detected
+    // as a click (seek/preview) rather than a selection drag.
+    m_press_pos = pos;
+    m_press_x = event.GetX();
+    m_press_y = event.GetY();
+    m_drag_moved = false;
+
     // Check if we're near an existing selection edge
     if (m_sel_start != m_sel_end) {
         int xs = sample_to_x(std::min(m_sel_start, m_sel_end), view_start, view_end, W);
@@ -403,6 +410,11 @@ void WaveformView::OnMouseDrag(wxMouseEvent& event) {
 
     if (m_drag_mode == DragMode::None) return;
 
+    if (std::abs(event.GetX() - m_press_x) > CLICK_SLOP ||
+        std::abs(event.GetY() - m_press_y) > CLICK_SLOP) {
+        m_drag_moved = true;
+    }
+
     size_t view_start, view_end;
     get_view_range(view_start, view_end);
     if (view_end <= view_start) return;
@@ -423,10 +435,24 @@ void WaveformView::OnMouseDrag(wxMouseEvent& event) {
     Refresh();
 }
 
-void WaveformView::OnMouseUp(wxMouseEvent&) {
+void WaveformView::OnMouseUp(wxMouseEvent& event) {
     if (m_drag_mode != DragMode::None) {
+        const bool moved = m_drag_moved ||
+            std::abs(event.GetX() - m_press_x) > CLICK_SLOP ||
+            std::abs(event.GetY() - m_press_y) > CLICK_SLOP;
+        const DragMode finished = m_drag_mode;
         if (HasCapture()) ReleaseMouse();
         m_drag_mode = DragMode::None;
+        if (!moved) {
+            // A plain click: collapse any jitter-sized new selection back to
+            // the pressed frame and notify listeners so they can preview from
+            // that position.
+            if (finished == DragMode::NewSel) {
+                m_sel_start = m_sel_end = m_press_pos;
+                m_sel_channels = m_sel_anchor_ch;
+            }
+            if (m_on_click_pos) m_on_click_pos(m_press_pos);
+        }
         Refresh();
     }
 }

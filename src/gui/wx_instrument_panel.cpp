@@ -815,6 +815,11 @@ InstrumentPanel::InstrumentPanel(wxWindow* parent, Engine& engine)
     // Waveform View
     m_waveform_view = new WaveformView(m_sampler_editor, wxID_ANY, m_engine);
     m_waveform_view->SetMinSize(wxSize(-1, 350));
+    m_waveform_view->set_on_click_position([this](size_t pos) {
+        if (m_engine.is_recording_sample()) return;
+        bool do_loop = m_preview_loop_check && m_preview_loop_check->GetValue();
+        preview_sampler_from(pos, 0, do_loop);
+    });
     sampler_sizer->Add(m_waveform_view, 1, wxEXPAND | wxALL, 2);
 
     // Waveform Controls
@@ -2139,26 +2144,28 @@ void InstrumentPanel::on_add_sample(wxCommandEvent& event) {
 }
 
 void InstrumentPanel::on_sample_play(wxCommandEvent& event) {
-    if (m_selected_instrument < 0) return;
-    auto& inst = m_engine.instrument(m_selected_instrument);
-    if (inst.type() != InstrumentType::Sampler) return;
-    auto* sampler = static_cast<SampleInstrument*>(&inst);
-
-    bool use_fx = m_preview_fx_check && m_preview_fx_check->GetValue();
     bool do_loop = m_preview_loop_check && m_preview_loop_check->GetValue();
 
     // Determine selection region
     size_t sel_start = 0, sel_end = 0;
-    bool has_sel = false;
     if (m_waveform_view) {
         size_t ws = m_waveform_view->selection_start();
         size_t we = m_waveform_view->selection_end();
         if (ws != we) {
             sel_start = ws;
             sel_end   = we;
-            has_sel   = true;
         }
     }
+    preview_sampler_from(sel_start, sel_end, do_loop);
+}
+
+void InstrumentPanel::preview_sampler_from(size_t start_frame, size_t end_frame, bool loop) {
+    if (m_selected_instrument < 0) return;
+    auto& inst = m_engine.instrument(m_selected_instrument);
+    if (inst.type() != InstrumentType::Sampler) return;
+    auto* sampler = static_cast<SampleInstrument*>(&inst);
+
+    bool use_fx = m_preview_fx_check && m_preview_fx_check->GetValue();
 
     int track_for_fx = -1;
     if (use_fx) {
@@ -2172,9 +2179,9 @@ void InstrumentPanel::on_sample_play(wxCommandEvent& event) {
 
     if (track_for_fx >= 0) {
         inst.note_off();
-        // sel_start is a sample-frame position, not elapsed engine time.
-        if (has_sel)
-            sampler->note_on_at_frame(69, 100, 0, (double)sel_start);
+        // start_frame is a sample-frame position, not elapsed engine time.
+        if (start_frame > 0)
+            sampler->note_on_at_frame(69, 100, 0, (double)start_frame);
         else
             sampler->note_on(69, 100, 0);
         m_engine.start_sample_preview(nullptr, track_for_fx);
@@ -2185,7 +2192,7 @@ void InstrumentPanel::on_sample_play(wxCommandEvent& event) {
         if ((int)sampler->sample_count() > 0) {
             auto data = sampler->get_sample(sel).data;
             if (data) {
-                m_engine.start_sample_preview(data, -1, sel_start, sel_end, do_loop);
+                m_engine.start_sample_preview(data, -1, start_frame, end_frame, loop);
             }
         }
     }

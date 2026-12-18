@@ -3,6 +3,7 @@
 #include <wx/wxprec.h>
 #include <wx/panel.h>
 #include <wx/bitmap.h>
+#include <functional>
 #include <memory>
 
 #include "../audio/sample_data.h"
@@ -38,6 +39,11 @@ public:
     // Which stereo channel(s) the current selection applies to (CH_LEFT/CH_RIGHT/CH_BOTH).
     uint8_t selection_channels() const { return m_sel_channels; }
     void set_channel_mode(ChannelMode mode) { m_mode = mode; Refresh(false); }
+    // Called when the user clicks (press + release without dragging) at a
+    // sample frame position, e.g. to preview playback from that point.
+    void set_on_click_position(std::function<void(size_t)> cb) {
+        m_on_click_pos = std::move(cb);
+    }
     void set_playback_pos(int64_t pos) {
         int64_t next = pos < 0 ? -1 : pos;
         if (next == m_playback_pos) return;
@@ -94,7 +100,14 @@ private:
     enum class DragMode { None, NewSel, DragStart, DragEnd };
     DragMode m_drag_mode = DragMode::None;
 
+    std::function<void(size_t)> m_on_click_pos;
+    size_t m_press_pos = 0;
+    int m_press_x = 0;
+    int m_press_y = 0;
+    bool m_drag_moved = false;
+
     static constexpr int EDGE_THRESH = 10; // pixels
+    static constexpr int CLICK_SLOP = 3;   // pixels of movement still a click
 
     wxDECLARE_EVENT_TABLE();
 };

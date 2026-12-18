@@ -25,10 +25,23 @@
 
 namespace disgrace_ns {
 
+// Order must match the theme table in ThemeManager::init_themes().
+// Custom is kept last; its slot holds the user-modified theme.
 enum class ThemeType {
     ModernDark,
     ModernLight,
     Classic,
+    Dracula,
+    Nord,
+    Monokai,
+    SolarizedDark,
+    SolarizedLight,
+    GruvboxDark,
+    GruvboxLight,
+    TokyoNight,
+    OneDark,
+    Matrix,
+    AmberCrt,
     Custom
 };
 

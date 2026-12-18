@@ -135,7 +135,13 @@ void ConfigManager::read_from(const std::string& path) {
             auto& jg = j["gui"];
             m_config.gui_button_height = jg.value("button_height", 25);
             m_config.gui_font_size = jg.value("font_size", 12);
-            m_config.gui_theme = (ThemeType)jg.value("theme", (int)ThemeType::Classic);
+            int theme_val = jg.value("theme", (int)ThemeType::Classic);
+            // Configs written before theme_version existed used index 3 for
+            // the Custom placeholder (a copy of Modern Dark). Preserve that
+            // look now that index 3 is a real preset.
+            if (!jg.contains("theme_version") && theme_val == 3)
+                theme_val = (int)ThemeType::ModernDark;
+            m_config.gui_theme = (ThemeType)theme_val;
             m_config.waveform_color = jg.value("waveform_color", 0x00FF0000u);
             m_config.bg_color = jg.value("bg_color", 0xCCCCCC00u);
             m_config.fg_color = jg.value("fg_color", 0x00000000u);
@@ -211,6 +217,7 @@ void ConfigManager::write_to(const std::string& path) {
         j["gui"]["button_height"] = m_config.gui_button_height;
         j["gui"]["font_size"] = m_config.gui_font_size;
         j["gui"]["theme"] = (int)m_config.gui_theme;
+        j["gui"]["theme_version"] = 2;
         j["gui"]["waveform_color"] = m_config.waveform_color;
         j["gui"]["bg_color"] = m_config.bg_color;
         j["gui"]["fg_color"] = m_config.fg_color;

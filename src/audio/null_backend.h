@@ -27,19 +27,21 @@ namespace disgrace_ns
 class NullBackend : public AudioBackend
 {
 public:
-    NullBackend() : m_active(false) {}
+    explicit NullBackend(uint32_t sample_rate = 44100)
+        : m_active(false), m_sample_rate(sample_rate ? sample_rate : 44100) {}
     virtual ~NullBackend() = default;
 
     bool start() override { m_active = true; return true; }
     void stop() override { m_active = false; }
     bool is_active() const override { return m_active; }
 
-    uint32_t sample_rate() const override { return 44100; }
+    uint32_t sample_rate() const override { return m_sample_rate; }
     uint32_t buffer_size() const override { return 512; }
     AudioBackendType type() const override { return AudioBackendType::Null; }
 
 private:
     std::atomic<bool> m_active;
+    uint32_t m_sample_rate;
 };
 
 } // namespace disgrace_ns

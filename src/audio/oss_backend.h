@@ -33,7 +33,8 @@ class OssBackend : public AudioBackend
 public:
     explicit OssBackend(Engine *engine,
                         uint32_t num_ins = 2, uint32_t num_outs = 2,
-                        uint32_t num_midi_ins = 1, uint32_t num_midi_outs = 1);
+                        uint32_t num_midi_ins = 1, uint32_t num_midi_outs = 1,
+                        uint32_t sample_rate = 44100);
     ~OssBackend();
 
     bool start() override;
@@ -60,6 +61,7 @@ private:
     uint32_t m_requested_outs;
     uint32_t m_requested_midi_ins;
     uint32_t m_requested_midi_outs;
+    uint32_t m_requested_sample_rate;
 
     uint32_t m_channels;
     uint32_t m_sample_rate_hz;

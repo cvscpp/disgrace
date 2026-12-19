@@ -72,17 +72,19 @@ inline void enable_flush_denormals_to_zero() {
 
 std::unique_ptr<AudioBackend> make_audio_backend(Engine *engine, AudioBackendType type,
                                                  uint32_t num_ins, uint32_t num_outs,
-                                                 uint32_t num_midi_ins, uint32_t num_midi_outs)
+                                                 uint32_t num_midi_ins, uint32_t num_midi_outs,
+                                                 uint32_t sample_rate)
 {
     switch (type) {
         case AudioBackendType::Jack:
+            // JACK's server rate is authoritative; sample_rate is ignored.
             return std::make_unique<JackBackend>(engine, num_ins, num_outs, num_midi_ins, num_midi_outs);
         case AudioBackendType::Oss:
-            return std::make_unique<OssBackend>(engine, num_ins, num_outs, num_midi_ins, num_midi_outs);
+            return std::make_unique<OssBackend>(engine, num_ins, num_outs, num_midi_ins, num_midi_outs, sample_rate);
         case AudioBackendType::Null:
             break;
     }
-    return std::make_unique<NullBackend>();
+    return std::make_unique<NullBackend>(sample_rate);
 }
 
 std::unique_ptr<Instrument> make_instrument_for_type(Engine* engine, InstrumentType type, uint32_t sample_rate,
@@ -154,17 +156,20 @@ bool Engine::initialize() {
     m_tracker_volume = conf.tracker_volume;
     m_tracker_effect = conf.tracker_effect;
 
+    m_project_sample_rate = conf.sample_rate;
+
     m_key_bindings.set_layout((KeyboardLayout)conf.keyboard_layout);
     ThemeManager::apply_theme_and_settings(*this);
     set_worker_threads(conf.num_worker_threads);
 
-    // Create the backend with the configured port counts.
-    m_backend = make_audio_backend(this, m_audio_backend_type, m_num_ins, m_num_outs, m_num_midi_ins, m_num_midi_outs);
+    // Create the backend with the configured port counts and project rate.
+    m_backend = make_audio_backend(this, m_audio_backend_type, m_num_ins, m_num_outs,
+                                   m_num_midi_ins, m_num_midi_outs, m_project_sample_rate);
     new_project();
     if (!m_backend->start()) {
         std::cerr << "Failed to start " << audio_backend_type_label(m_audio_backend_type)
                   << " backend, falling back to null backend." << std::endl;
-        m_backend = std::make_unique<NullBackend>();
+        m_backend = std::make_unique<NullBackend>(m_project_sample_rate);
         m_backend->start();
     }
     propagate_sample_rate(m_backend->sample_rate());
@@ -200,15 +205,25 @@ void Engine::load_config() {
     m_tracker_volume = conf.tracker_volume;
     m_tracker_effect = conf.tracker_effect;
 
+    m_project_sample_rate = conf.sample_rate;
+
     m_key_bindings.set_layout((KeyboardLayout)conf.keyboard_layout);
 
     // Re-apply theme-derived accent colors
     ThemeManager::apply_theme_and_settings(*this);
+
+    // Rate-configurable backends follow the loaded project rate immediately.
+    if (m_backend && (m_backend->type() == AudioBackendType::Oss ||
+                      m_backend->type() == AudioBackendType::Null) &&
+        m_backend->sample_rate() != m_project_sample_rate) {
+        reinitialize_audio(m_num_ins, m_num_outs, m_num_midi_ins, m_num_midi_outs);
+    }
 }
 
 void Engine::save_config() {
     auto& conf = ConfigManager::instance().config();
     conf.audio_backend = m_audio_backend_type;
+    conf.sample_rate = m_project_sample_rate;
     conf.num_audio_ins = m_num_ins;
     conf.num_audio_outs = m_num_outs;
     conf.num_midi_ins = m_num_midi_ins;
@@ -315,14 +330,40 @@ void Engine::reinitialize_audio(uint32_t num_ins, uint32_t num_outs, uint32_t nu
     m_num_ins = num_ins; m_num_outs = num_outs;
     m_num_midi_ins = num_midi_ins; m_num_midi_outs = num_midi_outs;
     
-    m_backend = make_audio_backend(this, m_audio_backend_type, num_ins, num_outs, num_midi_ins, num_midi_outs);
+    m_backend = make_audio_backend(this, m_audio_backend_type, num_ins, num_outs,
+                                   num_midi_ins, num_midi_outs, m_project_sample_rate);
     if (!m_backend->start()) {
         std::cerr << "Failed to restart " << audio_backend_type_label(m_audio_backend_type)
                   << " backend, falling back to null backend." << std::endl;
-        m_backend = std::make_unique<NullBackend>();
+        m_backend = std::make_unique<NullBackend>(m_project_sample_rate);
         m_backend->start();
     }
     propagate_sample_rate(m_backend->sample_rate());
+}
+
+void Engine::set_project_sample_rate(uint32_t sr) {
+    if (sr < 8000 || sr > 192000) return;
+
+    // JACK's server owns the sample rate; a project cannot override it.
+    if (m_backend && m_backend->type() == AudioBackendType::Jack) {
+        const uint32_t actual = m_backend->sample_rate();
+        if (actual != 0 && actual != sr) {
+            std::cerr << "[Engine] JACK runs at " << actual
+                      << " Hz; project sample rate " << sr
+                      << " Hz cannot be applied while using JACK.\n";
+        }
+        return;
+    }
+
+    m_project_sample_rate = sr;
+    if (m_backend &&
+        (m_backend->type() == AudioBackendType::Oss ||
+         m_backend->type() == AudioBackendType::Null)) {
+        if (m_backend->sample_rate() != sr) {
+            if (transport().is_playing()) stop();
+            reinitialize_audio(m_num_ins, m_num_outs, m_num_midi_ins, m_num_midi_outs);
+        }
+    }
 }
 
 bool Engine::audio_active() const {
@@ -357,6 +398,9 @@ void Engine::set_worker_threads(uint32_t n) {
 void Engine::propagate_sample_rate(uint32_t sr) {
     if (sr == 0) sr = 44100;
     m_sample_rate = sr;
+    // Keep the displayed project rate in sync with what the backend actually
+    // runs at (JACK may ignore a requested rate, OSS may negotiate another).
+    m_project_sample_rate = sr;
     m_timing.set_sample_rate(sr);
     m_metronome.set_sample_rate((double)sr);
     for (auto& track : m_tracks) track.chain().set_sample_rate((float)sr);

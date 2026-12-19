@@ -58,6 +58,7 @@ namespace disgrace_ns
         j["tempo"] = engine.tempo();
         j["lpb"]   = engine.lpb();
         j["order"] = engine.order_list();
+        j["sample_rate"] = engine.project_sample_rate();
 
         json jmeta;
         jmeta["title"]  = engine.project_title();
@@ -259,6 +260,12 @@ namespace disgrace_ns
         file >> j;
 
         engine.new_project(); 
+
+        // Apply the saved project rate before instruments are constructed so
+        // DSSI/plugin instances are instantiated at the right rate.
+        const uint32_t saved_sr = j.value("sample_rate", engine.project_sample_rate());
+        if (saved_sr >= 8000u && saved_sr <= 192000u)
+            engine.set_project_sample_rate(saved_sr);
 
         engine.set_tempo(j["tempo"]);
         engine.set_lpb(j["lpb"]);

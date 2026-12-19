@@ -121,6 +121,10 @@ ProjectPanel::ProjectPanel(wxWindow* parent, WxMainWindow* main_window, Engine& 
     m_sample_rate_ch->Append("48000");
     m_sample_rate_ch->Append("96000");
     m_sample_rate_ch->Select(1);
+    m_sample_rate_ch->SetToolTip(
+        "Project sample rate. Applied to rate-configurable backends (OSS) and "
+        "used for WAV export; JACK's server rate always drives live playback.");
+    m_sample_rate_ch->Bind(wxEVT_CHOICE, &ProjectPanel::on_sample_rate, this);
     sr_row->Add(m_sample_rate_ch, 1, wxEXPAND);
     export_group->Add(sr_row, 0, wxEXPAND | wxALL, 5);
 
@@ -163,10 +167,37 @@ ProjectPanel::ProjectPanel(wxWindow* parent, WxMainWindow* main_window, Engine& 
 
     SetSizer(main_sizer);
 
+    sync_sample_rate_choice();
     update_track_list();
 }
 
+void ProjectPanel::sync_sample_rate_choice() {
+    if (!m_sample_rate_ch) return;
+    const uint32_t sr = m_engine.project_sample_rate();
+    const wxString label = wxString::Format("%u", sr);
+    int idx = m_sample_rate_ch->FindString(label);
+    if (idx == wxNOT_FOUND) {
+        m_sample_rate_ch->Append(label);
+        idx = m_sample_rate_ch->GetCount() - 1;
+    }
+    m_sample_rate_ch->SetSelection(idx);
+}
+
+void ProjectPanel::on_sample_rate(wxCommandEvent& event) {
+    if (!m_sample_rate_ch) return;
+    const int idx = event.GetSelection();
+    if (idx == wxNOT_FOUND) return;
+    long sr = 0;
+    if (!m_sample_rate_ch->GetString(idx).ToLong(&sr) || sr <= 0) return;
+    m_engine.set_project_sample_rate((uint32_t)sr);
+    m_engine.save_config();
+    // The backend may have kept/negotiated a different rate (JACK server,
+    // OSS device limits), so reflect what the engine actually runs at.
+    sync_sample_rate_choice();
+}
+
 void ProjectPanel::update_metadata() {
+    sync_sample_rate_choice();
     if (m_title_in) m_title_in->ChangeValue(m_engine.project_title());
     if (m_artist_in) m_artist_in->ChangeValue(m_engine.project_artist());
     if (m_album_in) m_album_in->ChangeValue(m_engine.project_album());

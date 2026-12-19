@@ -71,6 +71,8 @@ private:
     void on_dir_changed(wxFileDirPickerEvent& event);
     void on_file_dclick(wxCommandEvent& event);
     void update_file_list(const wxString& dir);
+    void sync_sample_rate_choice();
+    void on_sample_rate(wxCommandEvent& event);
     void on_add_track(wxCommandEvent& event);
     void on_remove_track(wxCommandEvent& event);
     void on_track_name(wxCommandEvent& event);

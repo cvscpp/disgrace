@@ -31,6 +31,9 @@ namespace disgrace_ns {
 struct Config {
     // Audio/MIDI
     AudioBackendType audio_backend = AudioBackendType::Jack;
+    // Project sample rate requested from rate-configurable backends
+    // (OSS / Null). JACK dictates its own server rate.
+    uint32_t sample_rate = 48000;
     uint32_t num_audio_ins = 2;
     uint32_t num_audio_outs = 2;
     uint32_t num_midi_ins = 1;

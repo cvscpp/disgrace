@@ -238,7 +238,7 @@ void HelpPanel::load_documentation() {
 <h2>Audio Engine</h2>
 <p>Disgrace supports <b>JACK</b> and <b>OSS</b> audio backends. Use JACK for audio+MIDI ports and live recording inputs; use OSS for simple <code>/dev/dsp</code> playback.</p>
 <ul>
-<li>Sample rate: auto-detected from the active backend</li>
+<li>Sample rate: the project rate (Project tab) is requested from OSS; JACK uses the server rate</li>
 <li>Up to 32 audio input/output channels</li>
 <li>Up to 32 auxiliary mixer buses</li>
 <li>32 DSP slots per track or bus</li>

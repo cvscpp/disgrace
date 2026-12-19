@@ -121,6 +121,9 @@ void ConfigManager::read_from(const std::string& path) {
         if (j.contains("audio")) {
             auto& ja = j["audio"];
             m_config.audio_backend = parse_audio_backend(ja);
+            uint32_t sr = ja.value("sample_rate", 48000u);
+            if (sr < 8000u || sr > 192000u) sr = 48000u;
+            m_config.sample_rate = sr;
             m_config.num_audio_ins = ja.value("ins", 2u);
             m_config.num_audio_outs = ja.value("outs", 2u);
         }
@@ -208,6 +211,7 @@ void ConfigManager::write_to(const std::string& path) {
         json j;
         
         j["audio"]["backend"] = audio_backend_type_id(m_config.audio_backend);
+        j["audio"]["sample_rate"] = m_config.sample_rate;
         j["audio"]["ins"] = m_config.num_audio_ins;
         j["audio"]["outs"] = m_config.num_audio_outs;
         

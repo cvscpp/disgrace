@@ -68,7 +68,8 @@ int clamp_pcm(float sample)
 
 OssBackend::OssBackend(Engine *engine,
                        uint32_t num_ins, uint32_t num_outs,
-                       uint32_t num_midi_ins, uint32_t num_midi_outs)
+                       uint32_t num_midi_ins, uint32_t num_midi_outs,
+                       uint32_t sample_rate)
     : m_engine(engine),
       m_fd(-1),
       m_active(false),
@@ -77,6 +78,7 @@ OssBackend::OssBackend(Engine *engine,
       m_requested_outs(num_outs),
       m_requested_midi_ins(num_midi_ins),
       m_requested_midi_outs(num_midi_outs),
+      m_requested_sample_rate(sample_rate ? sample_rate : kDefaultSampleRate),
       m_channels(std::max(2u, num_outs)),
       m_sample_rate_hz(kDefaultSampleRate),
       m_buffer_frames(kDefaultBufferFrames)
@@ -185,7 +187,7 @@ bool OssBackend::configure_device()
     }
     m_channels = static_cast<uint32_t>(channels);
 
-    int sample_rate = static_cast<int>(kDefaultSampleRate);
+    int sample_rate = static_cast<int>(m_requested_sample_rate);
     if (::ioctl(m_fd, SNDCTL_DSP_SPEED, &sample_rate) == -1) {
         std::cerr << "Failed to set OSS sample rate: " << std::strerror(errno) << std::endl;
         return false;
@@ -195,6 +197,11 @@ bool OssBackend::configure_device()
         return false;
     }
     m_sample_rate_hz = static_cast<uint32_t>(sample_rate);
+    if (m_sample_rate_hz != m_requested_sample_rate) {
+        std::cerr << "[OSS] requested " << m_requested_sample_rate
+                  << " Hz but the device runs at " << m_sample_rate_hz
+                  << " Hz\n";
+    }
 
     int block_bytes = 0;
     if (::ioctl(m_fd, SNDCTL_DSP_GETBLKSIZE, &block_bytes) == -1 || block_bytes <= 0) {

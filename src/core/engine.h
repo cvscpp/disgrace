@@ -406,6 +406,11 @@ public:
     KeyBindings m_key_bindings;
 
     uint32_t sample_rate() const { return m_sample_rate; }
+    // Project sample rate shown in the UI. Applied to the audio engine on
+    // rate-configurable backends (OSS/Null) and used as the WAV export
+    // default; JACK's server rate always drives live playback.
+    uint32_t project_sample_rate() const { return m_project_sample_rate; }
+    void set_project_sample_rate(uint32_t sr);
     int  base_octave() const { return m_base_octave; }
     void set_base_octave(int oct) { m_base_octave = std::max(0, std::min(9, oct)); }
     uint32_t step_size() const { return m_step_size; }
@@ -507,6 +512,7 @@ private:
     inline float soft_clip(float x);
     void handle_effect(const disgrace_ns::TrackEvent& ev);
     uint32_t m_sample_rate = 44100;
+    uint32_t m_project_sample_rate = 48000;
     int m_base_octave = 4;
     uint32_t m_step_size = 1;
 

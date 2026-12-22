@@ -421,7 +421,8 @@ void TrackerPanel::update_pattern_list() {
             wxTextCtrl* inp = dynamic_cast<wxTextCtrl*>(ev.GetEventObject());
             if (inp) {
                 long new_len = 0;
-                if (inp->GetValue().ToLong(&new_len) && new_len > 0 && new_len <= 512) {
+                if (inp->GetValue().ToLong(&new_len) && new_len > 0 &&
+                    (size_t)new_len <= MAX_ROWS) {
                     this->m_engine.resize_pattern(pat_idx, (size_t)new_len);
                     // Rebuild async so every order row showing this pattern
                     // (it may appear several times) displays the new length;
@@ -437,7 +438,8 @@ void TrackerPanel::update_pattern_list() {
         len_inp->Bind(wxEVT_KILL_FOCUS, [this, pat_idx, len_inp](wxFocusEvent& ev) {
             ev.Skip();
             long new_len = 0;
-            if (len_inp->GetValue().ToLong(&new_len) && new_len > 0 && new_len <= 512 &&
+            if (len_inp->GetValue().ToLong(&new_len) && new_len > 0 &&
+                (size_t)new_len <= MAX_ROWS &&
                 (size_t)new_len != this->m_engine.pattern(pat_idx).row_count()) {
                 this->m_engine.resize_pattern(pat_idx, (size_t)new_len);
                 this->CallAfter([this]() {

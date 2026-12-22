@@ -38,7 +38,7 @@ namespace disgrace_ns {
 
 namespace {
 
-constexpr size_t PATTERN_ROWS = MAX_ROWS; // 512
+constexpr size_t PATTERN_ROWS = MAX_ROWS;
 constexpr uint8_t NOTE_OFF = 254;
 // MIDI files can address 0..127; the tracker range extends past that
 // (up to B-9 = 131) but nothing above G-9 can arrive from a MIDI file.

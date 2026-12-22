@@ -207,14 +207,14 @@ static const wxString& tracker_hex2(unsigned v) {
 }
 
 static const wxString& tracker_row3(int r) {
-    static wxString table[512];
+    static wxString table[MAX_ROWS];
     static wxString extra;
     static bool ready = false;
     if (!ready) {
-        for (int i = 0; i < 512; ++i) table[i].Printf("%03d", i);
+        for (size_t i = 0; i < MAX_ROWS; ++i) table[i].Printf("%03zu", i);
         ready = true;
     }
-    if (r >= 0 && r < 512) return table[r];
+    if (r >= 0 && (size_t)r < MAX_ROWS) return table[r];
     extra.Printf("%03d", r);
     return extra;
 }

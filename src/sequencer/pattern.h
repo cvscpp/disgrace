@@ -30,24 +30,34 @@ namespace disgrace_ns
 
 constexpr uint8_t NOTE_EMPTY = 255;
 
-constexpr size_t MAX_ROWS = 512;
+constexpr size_t MAX_ROWS = 1024;
 constexpr size_t MAX_COLS = 16;
 
 struct TrackData {
     size_t columns = 1;
-    // Flat data[row * MAX_COLS + column]
+    // Flat data[row * MAX_COLS + column], allocated for the pattern's row
+    // count (grows when the pattern is lengthened).
     std::vector<TrackEvent> data;
     
-    TrackData(size_t col_count = 1) : columns(col_count) {
-        data.resize(MAX_ROWS * MAX_COLS);
+    TrackData(size_t col_count = 1, size_t row_count = MAX_ROWS)
+        : columns(col_count) {
+        data.resize(row_count * MAX_COLS);
+    }
+
+    void ensure_rows(size_t rows) {
+        const size_t needed = rows * MAX_COLS;
+        if (data.size() < needed) data.resize(needed);
     }
 };
 
 class Pattern
 {
 public:
-    Pattern(size_t rows = 64, size_t tracks = 8) : m_row_count(rows) {
-        m_tracks.resize(tracks);
+    Pattern(size_t rows = 64, size_t tracks = 8) {
+        if (rows < 1) rows = 1;
+        if (rows > MAX_ROWS) rows = MAX_ROWS;
+        m_row_count = rows;
+        m_tracks.assign(tracks, TrackData(1, rows));
     }
 
     size_t track_count() const { return m_tracks.size(); }
@@ -67,26 +77,34 @@ public:
     nlohmann::json to_json() const;
 
     TrackEvent& event(size_t track, size_t row, size_t column) {
-        if (track >= m_tracks.size() || row >= MAX_ROWS || column >= MAX_COLS) {
-             static TrackEvent dummy; return dummy;
-        }
-        return m_tracks[track].data[row * MAX_COLS + column];
+        static TrackEvent dummy;
+        if (track >= m_tracks.size() || row >= MAX_ROWS || column >= MAX_COLS)
+            return dummy;
+        auto& data = m_tracks[track].data;
+        const size_t idx = row * MAX_COLS + column;
+        if (idx >= data.size()) return dummy;
+        return data[idx];
     }
 
     const TrackEvent& event(size_t track, size_t row, size_t column) const {
-        if (track >= m_tracks.size() || row >= MAX_ROWS || column >= MAX_COLS) {
-             static const TrackEvent dummy; return dummy;
-        }
-        return m_tracks[track].data[row * MAX_COLS + column];
+        static const TrackEvent dummy;
+        if (track >= m_tracks.size() || row >= MAX_ROWS || column >= MAX_COLS)
+            return dummy;
+        const auto& data = m_tracks[track].data;
+        const size_t idx = row * MAX_COLS + column;
+        if (idx >= data.size()) return dummy;
+        return data[idx];
     }
 
     void resize_rows(size_t new_rows) {
+        if (new_rows < 1) new_rows = 1;
         if (new_rows > MAX_ROWS) new_rows = MAX_ROWS;
         m_row_count = new_rows;
+        for (auto& track : m_tracks) track.ensure_rows(new_rows);
     }
 
     void resize_tracks(size_t new_tracks) {
-        m_tracks.resize(new_tracks, TrackData(1));
+        m_tracks.resize(new_tracks, TrackData(1, m_row_count));
     }
 
     void remove_track(size_t track) {
